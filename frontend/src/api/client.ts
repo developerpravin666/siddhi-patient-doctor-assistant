@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { Appointment, Doctor, Clinic, Patient, DashboardStats, AdminUser, Tenant, WhatsAppConfig, Specialization, WebhookEvent } from '../types';
+import { Appointment, Doctor, Clinic, Patient, DashboardStats, AdminUser, Tenant, ClinicSubscription, WhatsAppConfig, Specialization, WebhookEvent } from '../types';
 import { API_BASE_URL, getApiBaseUrl } from '../config';
 
 export { API_BASE_URL, getApiBaseUrl };
@@ -545,6 +545,43 @@ export const deleteWebhookEvent = async (id: string): Promise<void> => {
 
 export const purgeWebhookEvents = async (): Promise<void> => {
   await api.delete('/api/v1/admin/webhook-events');
+};
+
+// -----------------------------------------------------------------------------
+// Subscriptions API (SUPER_ADMIN Only)
+// -----------------------------------------------------------------------------
+export const getSubscriptions = async (params?: {
+  status_filter?: string;
+  plan?: string;
+  search?: string;
+}): Promise<ClinicSubscription[]> => {
+  const res = await api.get('/api/v1/admin/subscriptions', { params });
+  return res.data;
+};
+
+export const updateSubscription = async (
+  tenantId: string,
+  data: {
+    subscription_plan?: string;
+    subscription_status?: string;
+    subscription_start_date?: string;
+    subscription_end_date?: string;
+    max_doctors?: number;
+    max_staff?: number;
+    monthly_price?: number;
+    billing_notes?: string;
+  }
+): Promise<Tenant> => {
+  const res = await api.put(`/api/v1/admin/subscriptions/${tenantId}`, data);
+  return res.data;
+};
+
+export const renewSubscription = async (
+  tenantId: string,
+  data: { days: number; subscription_plan?: string }
+): Promise<Tenant> => {
+  const res = await api.post(`/api/v1/admin/subscriptions/${tenantId}/renew`, data);
+  return res.data;
 };
 
 export default api;

@@ -14,6 +14,7 @@ import { Patients } from './pages/Patients';
 import { WhatsAppConfigPage } from './pages/WhatsAppConfig';
 import { SettingsPage } from './pages/Settings';
 import { TenantsManagement } from './pages/TenantsManagement';
+import { SubscriptionsManagement } from './pages/SubscriptionsManagement';
 import { UsersManagement } from './pages/UsersManagement';
 import { UserForm } from './pages/UserForm';
 import { AppointmentForm } from './pages/AppointmentForm';
@@ -86,6 +87,15 @@ export const App: React.FC = () => {
             element={
               <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
                 <TenantsManagement />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="subscriptions"
+            element={
+              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                <SubscriptionsManagement />
               </ProtectedRoute>
             }
           />

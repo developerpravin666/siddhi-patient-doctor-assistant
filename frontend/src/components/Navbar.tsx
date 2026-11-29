@@ -241,6 +241,25 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         )}
 
+        {/* Clinic Subscription Plan Pill */}
+        {currentUser && currentUser.role !== 'SUPER_ADMIN' && currentUser.subscription && (
+          <div
+            className={`hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+              currentUser.subscription.days_remaining !== null &&
+              currentUser.subscription.days_remaining !== undefined &&
+              currentUser.subscription.days_remaining <= 7
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : 'bg-slate-50 text-slate-600 border-slate-200'
+            }`}
+          >
+            <span>Plan: {currentUser.subscription.plan}</span>
+            {currentUser.subscription.days_remaining !== null &&
+              currentUser.subscription.days_remaining !== undefined && (
+                <span>&middot; {currentUser.subscription.days_remaining}d left</span>
+              )}
+          </div>
+        )}
+
         {/* Role Badge */}
         {currentUser && (
           <div className={`hidden md:flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${badge.bg}`}>

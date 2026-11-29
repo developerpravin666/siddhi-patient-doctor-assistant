@@ -70,6 +70,15 @@ class Tenant(Base):
     owner_email: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE")  # ACTIVE, SUSPENDED
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Subscription fields
+    subscription_plan: Mapped[str] = mapped_column(String(30), default="TRIAL")  # TRIAL, BASIC, PRO, ENTERPRISE
+    subscription_status: Mapped[str] = mapped_column(String(20), default="ACTIVE")  # ACTIVE, INACTIVE, EXPIRED, SUSPENDED
+    subscription_start_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=True)
+    subscription_end_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    max_doctors: Mapped[int] = mapped_column(Integer, default=5)
+    max_staff: Mapped[int] = mapped_column(Integer, default=10)
+    monthly_price: Mapped[int] = mapped_column(Integer, default=0)
+    billing_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 

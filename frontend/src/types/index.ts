@@ -19,6 +19,34 @@ export interface AdminUser {
   permissions?: ScreenPermissions;
   is_active: boolean;
   created_at: string;
+  subscription?: {
+    plan: string;
+    status: string;
+    end_date?: string | null;
+    days_remaining?: number | null;
+  } | null;
+}
+
+export interface ClinicSubscription {
+  tenant_id: string;
+  clinic_name: string;
+  schema_name: string;
+  owner_name?: string | null;
+  owner_phone?: string | null;
+  owner_email?: string | null;
+  subscription_plan: 'TRIAL' | 'BASIC' | 'PRO' | 'ENTERPRISE' | string;
+  subscription_status: 'ACTIVE' | 'INACTIVE' | 'EXPIRED' | 'SUSPENDED' | string;
+  subscription_start_date?: string | null;
+  subscription_end_date?: string | null;
+  days_remaining?: number | null;
+  max_doctors: number;
+  max_staff: number;
+  active_doctors_count: number;
+  active_staff_count: number;
+  monthly_price: number;
+  billing_notes?: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface Tenant {

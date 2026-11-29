@@ -468,7 +468,6 @@ export const DoctorForm: React.FC = () => {
               return (
                 <label
                   key={spec.id}
-                  onClick={() => handleToggleSpecialty(spec.name)}
                   className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border cursor-pointer transition select-none text-xs font-medium ${isChecked
                       ? 'bg-indigo-50 border-indigo-300 text-indigo-900 ring-1 ring-indigo-200'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -477,7 +476,7 @@ export const DoctorForm: React.FC = () => {
                   <input
                     type="checkbox"
                     checked={isChecked}
-                    onChange={() => { }}
+                    onChange={() => handleToggleSpecialty(spec.name)}
                     className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 cursor-pointer"
                   />
                   <span className="truncate">{spec.name}</span>

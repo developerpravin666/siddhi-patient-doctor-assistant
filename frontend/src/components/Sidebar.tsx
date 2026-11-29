@@ -9,6 +9,7 @@ import {
   Settings, 
   Clock,
   Building2, 
+  CreditCard,
   UserCog, 
   Stethoscope, 
   Radio
@@ -67,10 +68,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {
               id: 'tenants',
               path: '/tenants',
-              label: 'Clinic Tenants',
+              label: 'Clinics',
               icon: Building2,
-              badge: 'Multi-Tenant',
-              badgeColor: 'bg-purple-900/60 text-purple-300 border-purple-700/60',
+              isVisible: true,
+            },
+            {
+              id: 'subscriptions',
+              path: '/subscriptions',
+              label: 'Subscriptions',
+              icon: CreditCard,
               isVisible: true,
             },
             {

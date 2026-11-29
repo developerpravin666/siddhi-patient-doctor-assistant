@@ -7,17 +7,17 @@ if str(backend_root) not in sys.path:
     sys.path.insert(0, str(backend_root))
 
 import logging
-from typing import Optional, List, Callable
+from typing import Optional, List, Callable, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.database import get_db, sanitize_schema_name
+from app.core.database import get_db, sanitize_schema_name, is_postgres
 from app.core.tenant_context import get_tenant_override
 from app.core.security import verify_password, create_access_token, decode_access_token, get_password_hash
 from app.core.rate_limiter import login_rate_limiter
 from app.models.domain import AdminUser, Tenant, get_default_permissions
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from app.core.config import settings
 from app.models.schemas import (
     LoginRequest,
@@ -78,7 +78,61 @@ async def get_current_admin(
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive")
 
+    await check_tenant_subscription(user, db_session)
     return user
+
+
+async def check_tenant_subscription(
+    user: AdminUser,
+    db_session: AsyncSession
+) -> Optional[Dict[str, Any]]:
+    """
+    Verifies that the user's clinic tenant has an active, non-expired subscription.
+    Super Admins are never locked out by tenant subscription state.
+    """
+    if user.role == "SUPER_ADMIN" or not user.tenant_id:
+        return None
+
+    from sqlalchemy import text
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    t_res = await db_session.execute(select(Tenant).where(Tenant.id == user.tenant_id))
+    tenant = t_res.scalar_one_or_none()
+    if not tenant:
+        return None
+
+    sub_status = (getattr(tenant, "subscription_status", None) or "ACTIVE").upper()
+    tenant_status = (tenant.status or "ACTIVE").upper()
+    end_date = getattr(tenant, "subscription_end_date", None)
+    now_utc = datetime.now(timezone.utc)
+
+    days_remaining: Optional[int] = None
+    if end_date is not None:
+        end_aware = end_date if end_date.tzinfo else end_date.replace(tzinfo=timezone.utc)
+        delta_days = (end_aware - now_utc).days
+        days_remaining = delta_days
+        if end_aware < now_utc:
+            if sub_status != "EXPIRED":
+                tenant.subscription_status = "EXPIRED"
+                await db_session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Your clinic subscription expired on {end_aware.strftime('%Y-%m-%d')}. Please contact support to renew."
+            )
+
+    if tenant_status != "ACTIVE" or sub_status in ("INACTIVE", "SUSPENDED", "EXPIRED"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your clinic subscription is currently inactive or suspended. Please contact support to renew."
+        )
+
+    return {
+        "plan": getattr(tenant, "subscription_plan", "TRIAL") or "TRIAL",
+        "status": sub_status,
+        "end_date": end_date.isoformat() if end_date else None,
+        "days_remaining": days_remaining,
+    }
 
 
 async def get_optional_admin(
@@ -221,6 +275,8 @@ async def login(credentials: LoginRequest, db_session: AsyncSession = Depends(ge
             detail="Invalid username or password"
         )
 
+    sub_info = await check_tenant_subscription(user, db_session)
+
     # Resolve dedicated tenant schema
     tenant_schema = await resolve_user_tenant_schema(user, db_session)
     user_perms = user.permissions or get_default_permissions(user.role)
@@ -243,7 +299,8 @@ async def login(credentials: LoginRequest, db_session: AsyncSession = Depends(ge
             "tenant_id": user.tenant_id,
             "clinic_id": user.clinic_id,
             "schema_name": tenant_schema,
-            "permissions": user_perms
+            "permissions": user_perms,
+            "subscription": sub_info
         }
     }
 

@@ -1,6 +1,6 @@
 import logging
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Response
 from sqlalchemy import select, text, func, asc, desc, or_, and_
@@ -14,6 +14,7 @@ from app.models.schemas import (
     ClinicOut, ClinicCreate, ClinicUpdate,
     PatientOut, PatientCreate, PatientUpdate, PatientStatusUpdate,
     TenantOut, TenantCreate, TenantUpdate,
+    SubscriptionOut, SubscriptionUpdate, SubscriptionRenewRequest,
     AdminUserOut, AdminUserCreate, AdminUserUpdate,
     SpecializationOut, SpecializationCreate, SpecializationUpdate, SpecializationStatusUpdate,
     WhatsAppConfigOut, WhatsAppConfigUpdate, WhatsAppTestRequest,
@@ -24,6 +25,13 @@ from app.services.database_service import db
 
 router = APIRouter(prefix="/admin", tags=["Admin Management"])
 logger = logging.getLogger("admin_api")
+
+PLAN_DEFAULTS: Dict[str, Dict[str, Any]] = {
+    "TRIAL": {"days": 14, "max_doctors": 2, "max_staff": 3, "monthly_price": 0},
+    "BASIC": {"days": 30, "max_doctors": 5, "max_staff": 10, "monthly_price": 999},
+    "PRO": {"days": 30, "max_doctors": 20, "max_staff": 50, "monthly_price": 2499},
+    "ENTERPRISE": {"days": 30, "max_doctors": 100, "max_staff": 250, "monthly_price": 5999},
+}
 
 
 @router.get("/stats")
@@ -113,13 +121,25 @@ async def create_tenant(
     schema_name = payload.schema_name or sanitize_schema_name(f"clinic_{payload.name}")
     await provision_tenant_schema(schema_name)
 
+    plan_key = (payload.subscription_plan or "TRIAL").upper()
+    plan_cfg = PLAN_DEFAULTS.get(plan_key, PLAN_DEFAULTS["TRIAL"])
+    sub_days = payload.subscription_days or plan_cfg["days"]
+    now_utc = datetime.now(timezone.utc)
+
     tenant = Tenant(
         name=payload.name,
         schema_name=schema_name,
         owner_name=payload.owner_name,
         owner_phone=payload.owner_phone,
         owner_email=payload.owner_email,
-        status=payload.status
+        status=payload.status,
+        subscription_plan=plan_key,
+        subscription_status="ACTIVE" if payload.status == "ACTIVE" else "SUSPENDED",
+        subscription_start_date=now_utc,
+        subscription_end_date=now_utc + timedelta(days=sub_days),
+        max_doctors=plan_cfg["max_doctors"],
+        max_staff=plan_cfg["max_staff"],
+        monthly_price=plan_cfg["monthly_price"],
     )
     db_session.add(tenant)
     await db_session.flush()
@@ -266,6 +286,171 @@ async def update_tenant(
 
 
 # -----------------------------------------------------------------------------
+# Subscription Management (SUPER_ADMIN only)
+# -----------------------------------------------------------------------------
+@router.get("/subscriptions", response_model=List[SubscriptionOut])
+async def list_subscriptions(
+    status_filter: Optional[str] = Query(None, description="ACTIVE, INACTIVE, EXPIRED, SUSPENDED"),
+    plan: Optional[str] = Query(None, description="TRIAL, BASIC, PRO, ENTERPRISE"),
+    search: Optional[str] = Query(None),
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    stmt = select(Tenant).order_by(Tenant.created_at.desc())
+    tenants = (await db_session.execute(stmt)).scalars().all()
+    now_utc = datetime.now(timezone.utc)
+    results: List[Dict[str, Any]] = []
+
+    for t in tenants:
+        sub_status = (getattr(t, "subscription_status", None) or ("ACTIVE" if t.status == "ACTIVE" else "SUSPENDED")).upper()
+        end_dt = getattr(t, "subscription_end_date", None)
+        days_remaining: Optional[int] = None
+        if end_dt is not None:
+            end_aware = end_dt if end_dt.tzinfo else end_dt.replace(tzinfo=timezone.utc)
+            days_remaining = (end_aware - now_utc).days
+            if end_aware < now_utc and sub_status == "ACTIVE":
+                sub_status = "EXPIRED"
+
+        sub_plan = (getattr(t, "subscription_plan", None) or "TRIAL").upper()
+        if status_filter and status_filter != "ALL" and sub_status != status_filter.upper():
+            continue
+        if plan and plan != "ALL" and sub_plan != plan.upper():
+            continue
+        if search:
+            q = search.lower().strip()
+            if not any(q in (val or "").lower() for val in [t.name, t.owner_name, t.owner_email, t.schema_name]):
+                continue
+
+        # Count active staff in public.admin_users
+        staff_count = await db_session.scalar(
+            select(func.count(AdminUser.id)).where(
+                and_(AdminUser.tenant_id == t.id, AdminUser.is_active == True)
+            )
+        ) or 0
+
+        # Count doctors in tenant schema
+        doctors_count = 0
+        try:
+            safe_sch = sanitize_schema_name(t.schema_name)
+            if is_postgres():
+                await db_session.execute(text(f'SET search_path TO "{safe_sch}", public;'))
+            doctors_count = await db_session.scalar(select(func.count(Doctor.id))) or 0
+        except Exception:
+            doctors_count = 0
+
+        results.append({
+            "tenant_id": t.id,
+            "clinic_name": t.name,
+            "schema_name": t.schema_name,
+            "owner_name": t.owner_name,
+            "owner_phone": t.owner_phone,
+            "owner_email": t.owner_email,
+            "subscription_plan": sub_plan,
+            "subscription_status": sub_status,
+            "subscription_start_date": getattr(t, "subscription_start_date", None),
+            "subscription_end_date": end_dt,
+            "days_remaining": days_remaining,
+            "max_doctors": getattr(t, "max_doctors", 5) or 5,
+            "max_staff": getattr(t, "max_staff", 10) or 10,
+            "active_doctors_count": doctors_count,
+            "active_staff_count": staff_count,
+            "monthly_price": getattr(t, "monthly_price", 0) or 0,
+            "billing_notes": getattr(t, "billing_notes", None),
+            "created_at": t.created_at,
+            "updated_at": t.updated_at,
+        })
+
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    return results
+
+
+@router.put("/subscriptions/{tenant_id}", response_model=TenantOut)
+async def update_subscription(
+    tenant_id: str,
+    payload: SubscriptionUpdate,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    tenant = (await db_session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Clinic tenant not found")
+
+    if payload.subscription_plan is not None:
+        tenant.subscription_plan = payload.subscription_plan.upper()
+    if payload.subscription_status is not None:
+        new_sub_status = payload.subscription_status.upper()
+        tenant.subscription_status = new_sub_status
+        tenant.status = "ACTIVE" if new_sub_status == "ACTIVE" else "SUSPENDED"
+        tenant.is_active = new_sub_status == "ACTIVE"
+    if payload.subscription_start_date is not None:
+        tenant.subscription_start_date = payload.subscription_start_date
+    if payload.subscription_end_date is not None:
+        tenant.subscription_end_date = payload.subscription_end_date
+    if payload.max_doctors is not None:
+        tenant.max_doctors = payload.max_doctors
+    if payload.max_staff is not None:
+        tenant.max_staff = payload.max_staff
+    if payload.monthly_price is not None:
+        tenant.monthly_price = payload.monthly_price
+    if payload.billing_notes is not None:
+        tenant.billing_notes = payload.billing_notes
+
+    await db_session.commit()
+    await db_session.refresh(tenant)
+    logger.info(f"Subscription updated for clinic '{tenant.name}' ({tenant.subscription_plan}/{tenant.subscription_status}) by '{current_user.username}'")
+    return tenant
+
+
+@router.post("/subscriptions/{tenant_id}/renew", response_model=TenantOut)
+async def renew_subscription(
+    tenant_id: str,
+    payload: SubscriptionRenewRequest,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    tenant = (await db_session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Clinic tenant not found")
+
+    now_utc = datetime.now(timezone.utc)
+    base_dt = now_utc
+    if tenant.subscription_end_date:
+        existing_end = tenant.subscription_end_date if tenant.subscription_end_date.tzinfo else tenant.subscription_end_date.replace(tzinfo=timezone.utc)
+        if existing_end > now_utc:
+            base_dt = existing_end
+
+    if payload.subscription_plan:
+        plan_key = payload.subscription_plan.upper()
+        tenant.subscription_plan = plan_key
+        if plan_key in PLAN_DEFAULTS:
+            tenant.max_doctors = PLAN_DEFAULTS[plan_key]["max_doctors"]
+            tenant.max_staff = PLAN_DEFAULTS[plan_key]["max_staff"]
+            tenant.monthly_price = PLAN_DEFAULTS[plan_key]["monthly_price"]
+
+    if not tenant.subscription_start_date:
+        tenant.subscription_start_date = now_utc
+    tenant.subscription_end_date = base_dt + timedelta(days=payload.days)
+    tenant.subscription_status = "ACTIVE"
+    tenant.status = "ACTIVE"
+    tenant.is_active = True
+
+    await db_session.commit()
+    await db_session.refresh(tenant)
+    logger.info(f"Subscription renewed +{payload.days}d for clinic '{tenant.name}' until {tenant.subscription_end_date.date()} by '{current_user.username}'")
+    return tenant
+
+
+# -----------------------------------------------------------------------------
 # User Management (SUPER_ADMIN for all, CLINIC_ADMIN for Front Desk staff)
 # Clinic Admin manages Front Desk users and assigns Screen & Action Permissions
 # -----------------------------------------------------------------------------
@@ -366,6 +551,20 @@ async def create_user(
     existing = (await db_session.execute(stmt)).scalar_one_or_none()
     if existing:
         raise HTTPException(status_code=400, detail="Username already exists")
+
+    # Enforce tenant subscription max_staff limit
+    target_tenant_id = payload.tenant_id or current_user.tenant_id
+    if target_tenant_id and current_user.role != "SUPER_ADMIN":
+        t_row = (await db_session.execute(select(Tenant).where(Tenant.id == target_tenant_id))).scalar_one_or_none()
+        if t_row and getattr(t_row, "max_staff", None):
+            curr_staff = await db_session.scalar(
+                select(func.count(AdminUser.id)).where(and_(AdminUser.tenant_id == target_tenant_id, AdminUser.is_active == True))
+            ) or 0
+            if curr_staff >= t_row.max_staff:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Subscription limit reached: your {t_row.subscription_plan} plan allows up to {t_row.max_staff} active staff accounts."
+                )
 
     # Use custom screen permissions if provided, or role default
     assigned_permissions = payload.permissions or get_default_permissions(payload.role)

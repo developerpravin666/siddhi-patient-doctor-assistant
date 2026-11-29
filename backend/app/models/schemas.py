@@ -83,6 +83,8 @@ class TenantCreate(BaseModel):
     admin_username: Optional[str] = Field(None, description="Initial Clinic Admin username for Doctor/Owner")
     admin_password: Optional[str] = Field(None, description="Initial Clinic Admin password")
     status: str = "ACTIVE"
+    subscription_plan: str = "TRIAL"
+    subscription_days: int = 14
 
 
 class TenantUpdate(BaseModel):
@@ -102,11 +104,57 @@ class TenantOut(BaseModel):
     owner_email: Optional[str] = None
     admin_username: Optional[str] = None
     status: str
+    subscription_plan: str = "TRIAL"
+    subscription_status: str = "ACTIVE"
+    subscription_start_date: Optional[datetime] = None
+    subscription_end_date: Optional[datetime] = None
+    max_doctors: int = 5
+    max_staff: int = 10
+    monthly_price: int = 0
+    billing_notes: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
     class Config:
         from_attributes = True
+
+
+class SubscriptionUpdate(BaseModel):
+    subscription_plan: Optional[str] = Field(None, description="TRIAL, BASIC, PRO, ENTERPRISE")
+    subscription_status: Optional[str] = Field(None, description="ACTIVE, INACTIVE, EXPIRED, SUSPENDED")
+    subscription_start_date: Optional[datetime] = None
+    subscription_end_date: Optional[datetime] = None
+    max_doctors: Optional[int] = Field(None, ge=1, le=500)
+    max_staff: Optional[int] = Field(None, ge=1, le=1000)
+    monthly_price: Optional[int] = Field(None, ge=0)
+    billing_notes: Optional[str] = None
+
+
+class SubscriptionRenewRequest(BaseModel):
+    days: int = Field(30, ge=1, le=3650)
+    subscription_plan: Optional[str] = None
+
+
+class SubscriptionOut(BaseModel):
+    tenant_id: str
+    clinic_name: str
+    schema_name: str
+    owner_name: Optional[str] = None
+    owner_phone: Optional[str] = None
+    owner_email: Optional[str] = None
+    subscription_plan: str = "TRIAL"
+    subscription_status: str = "ACTIVE"
+    subscription_start_date: Optional[datetime] = None
+    subscription_end_date: Optional[datetime] = None
+    days_remaining: Optional[int] = None
+    max_doctors: int = 5
+    max_staff: int = 10
+    active_doctors_count: int = 0
+    active_staff_count: int = 0
+    monthly_price: int = 0
+    billing_notes: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
 
 
 # -----------------------------------------------------------------------------
