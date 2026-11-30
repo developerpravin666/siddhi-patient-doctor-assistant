@@ -125,6 +125,58 @@ class TenantOut(BaseModel):
         from_attributes = True
 
 
+class SubscriptionPlanConfigOut(BaseModel):
+    id: str
+    plan_key: str
+    display_name: str
+    description: Optional[str] = None
+    monthly_price: int
+    max_doctors: int
+    max_staff: int
+    trial_days: int
+    discount_3m_pct: int
+    discount_1y_pct: int
+    is_active: bool
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class SubscriptionPlanConfigUpdate(BaseModel):
+    display_name: Optional[str] = Field(None, min_length=2, max_length=60)
+    description: Optional[str] = Field(None, max_length=255)
+    monthly_price: Optional[int] = Field(None, ge=0, le=1000000)
+    max_doctors: Optional[int] = Field(None, ge=1, le=1000)
+    max_staff: Optional[int] = Field(None, ge=1, le=5000)
+    trial_days: Optional[int] = Field(None, ge=1, le=365)
+    discount_3m_pct: Optional[int] = Field(None, ge=0, le=90)
+    discount_1y_pct: Optional[int] = Field(None, ge=0, le=90)
+    is_active: Optional[bool] = None
+
+
+class EnquiryCreate(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=100)
+    clinic_name: Optional[str] = Field(None, max_length=120)
+    email: str = Field(..., min_length=5, max_length=120)
+    phone: str = Field(..., min_length=10, max_length=30)
+    message: str = Field(..., min_length=5, max_length=2000)
+
+
+class EnquiryOut(BaseModel):
+    id: str
+    full_name: str
+    clinic_name: Optional[str] = None
+    email: str
+    phone: str
+    message: str
+    status: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
 class SubscriptionUpdate(BaseModel):
     subscription_plan: Optional[str] = Field(None, description="TRIAL, BASIC, PRO, ENTERPRISE")
     subscription_status: Optional[str] = Field(None, description="ACTIVE, INACTIVE, EXPIRED, SUSPENDED")

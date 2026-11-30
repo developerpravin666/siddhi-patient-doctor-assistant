@@ -248,3 +248,40 @@ class AuditLog(Base):
     entity_id: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
     details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+
+class SubscriptionPlanConfig(Base):
+    """
+    Super Admin configurable subscription plans, limits, pricing, and multi-month discounts.
+    Stored in public schema.
+    """
+    __tablename__ = "subscription_plans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    plan_key: Mapped[str] = mapped_column(String(30), unique=True, nullable=False, index=True)
+    display_name: Mapped[str] = mapped_column(String(60), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    monthly_price: Mapped[int] = mapped_column(Integer, default=0)
+    max_doctors: Mapped[int] = mapped_column(Integer, default=5)
+    max_staff: Mapped[int] = mapped_column(Integer, default=10)
+    trial_days: Mapped[int] = mapped_column(Integer, default=30)
+    discount_3m_pct: Mapped[int] = mapped_column(Integer, default=10)
+    discount_1y_pct: Mapped[int] = mapped_column(Integer, default=10)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class Enquiry(Base):
+    """
+    Stores public website contact/sales enquiries in the public schema.
+    """
+    __tablename__ = "enquiries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    full_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    clinic_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    email: Mapped[str] = mapped_column(String(120), nullable=False)
+    phone: Mapped[str] = mapped_column(String(30), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="NEW", index=True)  # NEW, CONTACTED, CLOSED
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)

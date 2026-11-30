@@ -1,17 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { CreditCard, CheckCircle2, AlertCircle, Stethoscope, Users, Calendar, Receipt, ArrowUpRight } from 'lucide-react';
-import { BillingSummary } from '../types';
-import { getMyBilling, upgradeMySubscription } from '../api/client';
+import { BillingSummary, SubscriptionPlanConfig } from '../types';
+import { getMyBilling, getSubscriptionPlans, upgradeMySubscription } from '../api/client';
 import { useConfirm } from '../context/ConfirmationContext';
-
-const PLANS = [
-  { key: 'BASIC', name: 'Basic', price: 999, doctors: 5, staff: 10, desc: 'For single-specialty clinics' },
-  { key: 'PRO', name: 'Pro', price: 2499, doctors: 20, staff: 50, desc: 'For growing multi-doctor clinics' },
-  { key: 'ENTERPRISE', name: 'Enterprise', price: 5999, doctors: 100, staff: 250, desc: 'For hospitals & clinic chains' },
-];
 
 export const BillingPage: React.FC = () => {
   const [billing, setBilling] = useState<BillingSummary | null>(null);
+  const [plans, setPlans] = useState<SubscriptionPlanConfig[]>([]);
   const [loading, setLoading] = useState(true);
   const [upgradingPlan, setUpgradingPlan] = useState<string | null>(null);
   const [months, setMonths] = useState<number>(1);
@@ -21,8 +16,12 @@ export const BillingPage: React.FC = () => {
   const loadBilling = async () => {
     try {
       setLoading(true);
-      const data = await getMyBilling();
-      setBilling(data);
+      const [billingData, plansData] = await Promise.all([
+        getMyBilling(),
+        getSubscriptionPlans(),
+      ]);
+      setBilling(billingData);
+      setPlans(plansData.filter((p) => p.plan_key !== 'TRIAL' && p.is_active));
     } catch (err: any) {
       setToast({ text: err.response?.data?.detail || 'Failed to load billing details', type: 'error' });
     } finally {
@@ -34,26 +33,33 @@ export const BillingPage: React.FC = () => {
     loadBilling();
   }, []);
 
-  const handleUpgrade = async (planKey: string, price: number) => {
-    const total = price * months;
+  const getCyclePricing = (p: SubscriptionPlanConfig) => {
+    const baseTotal = p.monthly_price * months;
+    const discountPct = months === 3 ? (p.discount_3m_pct || 0) : months === 12 ? (p.discount_1y_pct || 0) : 0;
+    const finalTotal = Math.round(baseTotal * (100 - discountPct) / 100);
+    return { baseTotal, discountPct, finalTotal };
+  };
+
+  const handleUpgrade = async (planObj: SubscriptionPlanConfig) => {
+    const { finalTotal, discountPct } = getCyclePricing(planObj);
     const ok = await confirm({
-      title: `Confirm ${planKey} Plan`,
-      message: `Activate ${planKey} plan for ${months} month(s) (Total: ₹${total.toLocaleString()})?`,
+      title: `Confirm ${planObj.display_name} Plan`,
+      message: `Activate ${planObj.display_name} for ${months === 1 ? '1 Month' : months === 3 ? '3 Months' : '1 Year'} (Total: ₹${finalTotal.toLocaleString()}${discountPct > 0 ? `, includes ${discountPct}% discount` : ''})?`,
       description: 'Your subscription limits and expiry date will be updated immediately and an invoice will be generated.',
-      confirmText: `Pay ₹${total.toLocaleString()} & Activate`,
+      confirmText: `Pay ₹${finalTotal.toLocaleString()} & Activate`,
       cancelText: 'Cancel',
       variant: 'info',
     });
     if (!ok) return;
 
     try {
-      setUpgradingPlan(planKey);
+      setUpgradingPlan(planObj.plan_key);
       const inv = await upgradeMySubscription({
-        subscription_plan: planKey,
+        subscription_plan: planObj.plan_key,
         months,
         payment_method: 'ONLINE',
       });
-      setToast({ text: `Plan updated to ${planKey}. Invoice ${inv.invoice_number} generated.`, type: 'success' });
+      setToast({ text: `Plan updated to ${planObj.display_name}. Invoice ${inv.invoice_number} generated.`, type: 'success' });
       await loadBilling();
     } catch (err: any) {
       setToast({ text: err.response?.data?.detail || 'Upgrade failed', type: 'error' });
@@ -167,30 +173,51 @@ export const BillingPage: React.FC = () => {
 
       {/* Plans */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        {PLANS.map((p) => {
-          const isCurrent = billing.subscription_plan === p.key;
+        {plans.map((p) => {
+          const isCurrent = billing.subscription_plan === p.plan_key;
+          const { baseTotal, discountPct, finalTotal } = getCyclePricing(p);
           return (
             <div
-              key={p.key}
+              key={p.plan_key}
               className={`ui-card flex flex-col justify-between space-y-3 ${isCurrent ? 'border-indigo-300 ring-1 ring-indigo-200' : ''}`}
             >
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900">{p.name}</h3>
-                  {isCurrent && (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">Current</span>
-                  )}
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900">{p.display_name}</h3>
+                  <div className="flex items-center gap-1.5">
+                    {discountPct > 0 && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                        Save {discountPct}%
+                      </span>
+                    )}
+                    {isCurrent && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">Current</span>
+                    )}
+                  </div>
                 </div>
                 <p className="text-xl font-bold text-slate-900">
-                  ₹{p.price.toLocaleString()} <span className="text-xs font-normal text-slate-500">/ month</span>
+                  ₹{finalTotal.toLocaleString()}{' '}
+                  {discountPct > 0 && (
+                    <span className="text-xs font-normal text-slate-400 line-through mr-1">
+                      ₹{baseTotal.toLocaleString()}
+                    </span>
+                  )}
+                  <span className="text-xs font-normal text-slate-500">
+                    / {months === 1 ? 'month (30d)' : months === 3 ? '3 months (90d)' : 'year (365d)'}
+                  </span>
                 </p>
-                <p className="text-[11px] text-slate-500">{p.desc}</p>
+                {months > 1 && (
+                  <p className="text-[11px] text-slate-400">
+                    ₹{p.monthly_price.toLocaleString()} / month base rate
+                  </p>
+                )}
+                <p className="text-[11px] text-slate-500">{p.description}</p>
                 <ul className="text-xs text-slate-700 space-y-1 pt-2 border-t border-slate-100">
                   <li className="flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Up to {p.doctors} Doctors
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Up to {p.max_doctors} Doctors
                   </li>
                   <li className="flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Up to {p.staff} Staff Accounts
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Up to {p.max_staff} Staff Accounts
                   </li>
                   <li className="flex items-center gap-1.5">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Automated WhatsApp Reminders
@@ -200,11 +227,15 @@ export const BillingPage: React.FC = () => {
 
               <button
                 type="button"
-                disabled={upgradingPlan === p.key}
-                onClick={() => handleUpgrade(p.key, p.price)}
+                disabled={upgradingPlan === p.plan_key}
+                onClick={() => handleUpgrade(p)}
                 className="ui-btn-primary w-full justify-center"
               >
-                <span>{upgradingPlan === p.key ? 'Processing...' : isCurrent ? `Renew (${months}m)` : `Switch to ${p.name}`}</span>
+                <span>
+                  {upgradingPlan === p.plan_key
+                    ? 'Processing...'
+                    : `${isCurrent ? 'Renew' : `Switch to ${p.display_name}`} (${months === 1 ? '1 Month' : months === 3 ? '3 Months' : '1 Year'})`}
+                </span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
             </div>

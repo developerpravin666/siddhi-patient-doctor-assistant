@@ -13,7 +13,8 @@ import {
   UserCog, 
   Stethoscope, 
   Radio,
-  ShieldCheck
+  ShieldCheck,
+  Mail
 } from 'lucide-react';
 import { UserRole, AdminUser } from '../types';
 
@@ -108,6 +109,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               path: '/audit-logs',
               label: 'Audit Logs',
               icon: ShieldCheck,
+              isVisible: true,
+            },
+            {
+              id: 'enquiries',
+              path: '/enquiries',
+              label: 'Enquiries',
+              icon: Mail,
               isVisible: true,
             },
           ],

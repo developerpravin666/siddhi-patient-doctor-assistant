@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import get_db, sanitize_schema_name, provision_tenant_schema, is_postgres
 from app.core.security import get_password_hash
-from app.models.domain import Tenant, Clinic, Doctor, Patient, Appointment, AdminUser, Specialization, WebhookEvent, SubscriptionInvoice, AuditLog, get_default_permissions
+from app.models.domain import Tenant, Clinic, Doctor, Patient, Appointment, AdminUser, Specialization, WebhookEvent, SubscriptionInvoice, AuditLog, SubscriptionPlanConfig, Enquiry, get_default_permissions
 from app.models.schemas import (
     DoctorOut, DoctorCreate, DoctorUpdate, DoctorStatusUpdate,
     ClinicOut, ClinicCreate, ClinicUpdate,
@@ -16,6 +16,7 @@ from app.models.schemas import (
     TenantOut, TenantCreate, TenantUpdate,
     SubscriptionOut, SubscriptionUpdate, SubscriptionRenewRequest,
     SubscriptionInvoiceOut, BillingUpgradeRequest, BillingSummaryOut, AuditLogOut,
+    SubscriptionPlanConfigOut, SubscriptionPlanConfigUpdate, EnquiryOut,
     AdminUserOut, AdminUserCreate, AdminUserUpdate,
     SpecializationOut, SpecializationCreate, SpecializationUpdate, SpecializationStatusUpdate,
     WhatsAppConfigOut, WhatsAppConfigUpdate, WhatsAppTestRequest,
@@ -28,11 +29,35 @@ router = APIRouter(prefix="/admin", tags=["Admin Management"])
 logger = logging.getLogger("admin_api")
 
 PLAN_DEFAULTS: Dict[str, Dict[str, Any]] = {
-    "TRIAL": {"days": 14, "max_doctors": 2, "max_staff": 3, "monthly_price": 0},
-    "BASIC": {"days": 30, "max_doctors": 5, "max_staff": 10, "monthly_price": 999},
-    "PRO": {"days": 30, "max_doctors": 20, "max_staff": 50, "monthly_price": 2499},
-    "ENTERPRISE": {"days": 30, "max_doctors": 100, "max_staff": 250, "monthly_price": 5999},
+    "TRIAL": {"display_name": "Free Trial", "description": "14-day trial workspace", "days": 14, "max_doctors": 2, "max_staff": 3, "monthly_price": 0, "discount_3m_pct": 10, "discount_1y_pct": 10},
+    "BASIC": {"display_name": "Basic", "description": "For single-specialty clinics", "days": 30, "max_doctors": 5, "max_staff": 10, "monthly_price": 999, "discount_3m_pct": 10, "discount_1y_pct": 10},
+    "PRO": {"display_name": "Pro", "description": "For growing multi-doctor clinics", "days": 30, "max_doctors": 20, "max_staff": 50, "monthly_price": 2499, "discount_3m_pct": 10, "discount_1y_pct": 10},
+    "ENTERPRISE": {"display_name": "Enterprise", "description": "For hospitals & clinic chains", "days": 30, "max_doctors": 100, "max_staff": 250, "monthly_price": 5999, "discount_3m_pct": 10, "discount_1y_pct": 10},
 }
+
+
+async def _ensure_default_plans(db_session: AsyncSession) -> List[SubscriptionPlanConfig]:
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    existing = (await db_session.execute(select(SubscriptionPlanConfig))).scalars().all()
+    if not existing:
+        for key, cfg in PLAN_DEFAULTS.items():
+            db_session.add(SubscriptionPlanConfig(
+                plan_key=key,
+                display_name=cfg["display_name"],
+                description=cfg["description"],
+                monthly_price=cfg["monthly_price"],
+                max_doctors=cfg["max_doctors"],
+                max_staff=cfg["max_staff"],
+                trial_days=cfg["days"],
+                discount_3m_pct=cfg["discount_3m_pct"],
+                discount_1y_pct=cfg["discount_1y_pct"],
+                is_active=True,
+            ))
+        await db_session.commit()
+        existing = (await db_session.execute(select(SubscriptionPlanConfig))).scalars().all()
+    order = {"TRIAL": 0, "BASIC": 1, "PRO": 2, "ENTERPRISE": 3}
+    return sorted(existing, key=lambda p: order.get(p.plan_key, 99))
 
 
 async def _record_audit_log(
@@ -461,7 +486,13 @@ async def renew_subscription(
     if payload.subscription_plan:
         plan_key = payload.subscription_plan.upper()
         tenant.subscription_plan = plan_key
-        if plan_key in PLAN_DEFAULTS:
+        plans_list = await _ensure_default_plans(db_session)
+        matched_plan = next((p for p in plans_list if p.plan_key == plan_key), None)
+        if matched_plan:
+            tenant.max_doctors = matched_plan.max_doctors
+            tenant.max_staff = matched_plan.max_staff
+            tenant.monthly_price = matched_plan.monthly_price
+        elif plan_key in PLAN_DEFAULTS:
             tenant.max_doctors = PLAN_DEFAULTS[plan_key]["max_doctors"]
             tenant.max_staff = PLAN_DEFAULTS[plan_key]["max_staff"]
             tenant.monthly_price = PLAN_DEFAULTS[plan_key]["monthly_price"]
@@ -574,7 +605,11 @@ async def upgrade_my_subscription(
     if plan_key not in ("BASIC", "PRO", "ENTERPRISE"):
         raise HTTPException(status_code=400, detail="Invalid plan. Choose BASIC, PRO, or ENTERPRISE.")
 
-    cfg = PLAN_DEFAULTS[plan_key]
+    plans_list = await _ensure_default_plans(db_session)
+    plan_obj = next((p for p in plans_list if p.plan_key == plan_key), None)
+    if not plan_obj or not plan_obj.is_active:
+        raise HTTPException(status_code=400, detail="Selected plan is not available.")
+
     now_utc = datetime.now(timezone.utc)
     base_dt = now_utc
     if tenant.subscription_end_date:
@@ -582,8 +617,11 @@ async def upgrade_my_subscription(
         if existing_end > now_utc:
             base_dt = existing_end
 
-    period_end = base_dt + timedelta(days=30 * payload.months)
-    total_amount = cfg["monthly_price"] * payload.months
+    duration_days = 365 if payload.months == 12 else (90 if payload.months == 3 else 30 * payload.months)
+    period_end = base_dt + timedelta(days=duration_days)
+    base_amount = plan_obj.monthly_price * payload.months
+    discount_pct = plan_obj.discount_3m_pct if payload.months == 3 else (plan_obj.discount_1y_pct if payload.months == 12 else 0)
+    total_amount = round(base_amount * (100 - max(0, min(90, discount_pct))) / 100)
 
     tenant.subscription_plan = plan_key
     tenant.subscription_status = "ACTIVE"
@@ -592,9 +630,9 @@ async def upgrade_my_subscription(
     if not tenant.subscription_start_date:
         tenant.subscription_start_date = now_utc
     tenant.subscription_end_date = period_end
-    tenant.max_doctors = cfg["max_doctors"]
-    tenant.max_staff = cfg["max_staff"]
-    tenant.monthly_price = cfg["monthly_price"]
+    tenant.max_doctors = plan_obj.max_doctors
+    tenant.max_staff = plan_obj.max_staff
+    tenant.monthly_price = plan_obj.monthly_price
 
     inv_num = f"INV-{now_utc.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
     invoice = SubscriptionInvoice(
@@ -623,6 +661,66 @@ async def upgrade_my_subscription(
         tenant_id=tenant.id,
     )
     return invoice
+
+
+# -----------------------------------------------------------------------------
+# Subscription Plans & Pricing Configuration (SUPER_ADMIN configures, CLINIC_ADMIN reads)
+# -----------------------------------------------------------------------------
+@router.get("/subscription-plans", response_model=List[SubscriptionPlanConfigOut])
+async def list_subscription_plans(
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"]))
+):
+    plans = await _ensure_default_plans(db_session)
+    if current_user.role != "SUPER_ADMIN":
+        return [p for p in plans if p.is_active]
+    return plans
+
+
+@router.put("/subscription-plans/{plan_key}", response_model=SubscriptionPlanConfigOut)
+async def update_subscription_plan(
+    plan_key: str,
+    payload: SubscriptionPlanConfigUpdate,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    await _ensure_default_plans(db_session)
+    key_upper = plan_key.strip().upper()
+    plan = (await db_session.execute(
+        select(SubscriptionPlanConfig).where(SubscriptionPlanConfig.plan_key == key_upper)
+    )).scalar_one_or_none()
+    if not plan:
+        raise HTTPException(status_code=404, detail=f"Subscription plan '{key_upper}' not found")
+
+    if payload.display_name is not None:
+        plan.display_name = payload.display_name.strip()
+    if payload.description is not None:
+        plan.description = payload.description.strip() or None
+    if payload.monthly_price is not None:
+        plan.monthly_price = payload.monthly_price
+    if payload.max_doctors is not None:
+        plan.max_doctors = payload.max_doctors
+    if payload.max_staff is not None:
+        plan.max_staff = payload.max_staff
+    if payload.trial_days is not None:
+        plan.trial_days = payload.trial_days
+    if payload.discount_3m_pct is not None:
+        plan.discount_3m_pct = payload.discount_3m_pct
+    if payload.discount_1y_pct is not None:
+        plan.discount_1y_pct = payload.discount_1y_pct
+    if payload.is_active is not None:
+        plan.is_active = payload.is_active
+
+    await db_session.commit()
+    await db_session.refresh(plan)
+    await _record_audit_log(
+        current_user,
+        "PLAN_CONFIG_UPDATED",
+        "subscription_plan",
+        plan.id,
+        f"Updated {plan.plan_key}: ₹{plan.monthly_price}/mo, 3M={plan.discount_3m_pct}% off, 1Y={plan.discount_1y_pct}% off, max_docs={plan.max_doctors}, max_staff={plan.max_staff}",
+    )
+    return plan
 
 
 # -----------------------------------------------------------------------------
@@ -662,6 +760,42 @@ async def list_audit_logs(
 
     stmt = stmt.order_by(desc(AuditLog.created_at)).offset((page - 1) * page_size).limit(page_size)
     return (await db_session.execute(stmt)).scalars().all()
+
+
+# -----------------------------------------------------------------------------
+# Public Enquiries Management (SUPER_ADMIN only)
+# -----------------------------------------------------------------------------
+@router.get("/enquiries", response_model=List[EnquiryOut])
+async def list_enquiries(
+    status_filter: Optional[str] = Query(None),
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    stmt = select(Enquiry)
+    if status_filter and status_filter != "ALL":
+        stmt = stmt.where(Enquiry.status == status_filter.strip().upper())
+    stmt = stmt.order_by(desc(Enquiry.created_at))
+    return (await db_session.execute(stmt)).scalars().all()
+
+
+@router.patch("/enquiries/{enquiry_id}", response_model=EnquiryOut)
+async def update_enquiry_status(
+    enquiry_id: str,
+    status_val: str = Query(..., alias="status"),
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    enq = (await db_session.execute(select(Enquiry).where(Enquiry.id == enquiry_id))).scalar_one_or_none()
+    if not enq:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+    enq.status = status_val.strip().upper()
+    await db_session.commit()
+    await db_session.refresh(enq)
+    return enq
 
 
 # -----------------------------------------------------------------------------

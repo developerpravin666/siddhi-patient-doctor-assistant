@@ -363,6 +363,33 @@ async def init_db():
                         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                     );
                     CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON public.audit_logs (created_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS public.subscription_plans (
+                        id VARCHAR(36) PRIMARY KEY,
+                        plan_key VARCHAR(30) UNIQUE NOT NULL,
+                        display_name VARCHAR(60) NOT NULL,
+                        description VARCHAR(255),
+                        monthly_price INTEGER DEFAULT 0,
+                        max_doctors INTEGER DEFAULT 5,
+                        max_staff INTEGER DEFAULT 10,
+                        trial_days INTEGER DEFAULT 30,
+                        discount_3m_pct INTEGER DEFAULT 10,
+                        discount_1y_pct INTEGER DEFAULT 10,
+                        is_active BOOLEAN DEFAULT TRUE,
+                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    );
+
+                    CREATE TABLE IF NOT EXISTS public.enquiries (
+                        id VARCHAR(36) PRIMARY KEY,
+                        full_name VARCHAR(100) NOT NULL,
+                        clinic_name VARCHAR(120),
+                        email VARCHAR(120) NOT NULL,
+                        phone VARCHAR(30) NOT NULL,
+                        message TEXT NOT NULL,
+                        status VARCHAR(20) DEFAULT 'NEW',
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON public.enquiries (created_at DESC);
                 """
                 for p_stmt in public_ddl.split(";"):
                     p_cleaned = p_stmt.strip()
@@ -456,7 +483,7 @@ async def init_db():
                         await conn.execute(text('SET search_path TO public;'))
                         public_tables = [
                             Base.metadata.tables[t]
-                            for t in ["tenants", "admin_users", "specializations", "webhook_events", "subscription_invoices", "audit_logs"]
+                            for t in ["tenants", "admin_users", "specializations", "webhook_events", "subscription_invoices", "audit_logs", "subscription_plans", "enquiries"]
                             if t in Base.metadata.tables
                         ]
                         if public_tables:

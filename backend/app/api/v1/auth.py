@@ -28,6 +28,9 @@ from app.models.schemas import (
     ResetPasswordRequest,
     ChangePasswordRequest,
     ClinicSignupRequest,
+    SubscriptionPlanConfigOut,
+    EnquiryCreate,
+    EnquiryOut,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -719,6 +722,44 @@ async def signup_clinic(
             },
         },
     }
+
+
+@router.get("/public-plans", response_model=List[SubscriptionPlanConfigOut])
+async def get_public_plans(db_session: AsyncSession = Depends(get_db)):
+    """
+    Public endpoint returning active subscription plans, pricing, and discounts for the marketing website.
+    """
+    from app.api.v1.admin import _ensure_default_plans
+    plans = await _ensure_default_plans(db_session)
+    return [p for p in plans if p.is_active]
+
+
+@router.post("/enquiries", response_model=EnquiryOut, status_code=status.HTTP_201_CREATED, dependencies=[Depends(login_rate_limiter)])
+async def submit_public_enquiry(
+    payload: EnquiryCreate,
+    db_session: AsyncSession = Depends(get_db)
+):
+    """
+    Public contact/sales enquiry submission endpoint.
+    """
+    from sqlalchemy import text
+    from app.models.domain import Enquiry
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    enquiry = Enquiry(
+        full_name=payload.full_name.strip(),
+        clinic_name=payload.clinic_name.strip() if payload.clinic_name else None,
+        email=payload.email.strip().lower(),
+        phone=payload.phone.strip(),
+        message=payload.message.strip(),
+        status="NEW",
+    )
+    db_session.add(enquiry)
+    await db_session.commit()
+    await db_session.refresh(enquiry)
+    logger.info(f"New public enquiry submitted by '{enquiry.full_name}' ({enquiry.email})")
+    return enquiry
 
 
 if __name__ == "__main__":

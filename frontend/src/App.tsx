@@ -7,6 +7,11 @@ import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { ChangePasswordPage } from './pages/ChangePasswordPage';
 import { ClinicSignupPage } from './pages/ClinicSignupPage';
+import { LandingPage } from './pages/LandingPage';
+import { PricingPage } from './pages/PricingPage';
+import { AboutPage } from './pages/AboutPage';
+import { ContactPage } from './pages/ContactPage';
+import { EnquiriesPage } from './pages/EnquiriesPage';
 import { Dashboard } from './pages/Dashboard';
 import { Appointments } from './pages/Appointments';
 import { WhatsAppSimulator } from './pages/WhatsAppSimulator';
@@ -36,10 +41,10 @@ import { ConfirmationProvider } from './context/ConfirmationContext';
  * Directs Front Desk / Receptionist staff to live appointments queue,
  * and Super Admin / Clinic Admin to the main KPI dashboard.
  */
-const RootRedirect: React.FC = () => {
+const HomeOrPortal: React.FC = () => {
   const user = getStoredUser();
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <LandingPage />;
   }
   if (user.role === 'RECEPTIONIST') {
     return <Navigate to="/appointments" replace />;
@@ -57,7 +62,11 @@ export const App: React.FC = () => {
     <BrowserRouter>
       <ConfirmationProvider>
         <Routes>
-        {/* Public Authentication Routes */}
+        {/* Public Marketing & Authentication Routes */}
+        <Route path="/" element={<HomeOrPortal />} />
+        <Route path="/pricing" element={<PricingPage />} />
+        <Route path="/about" element={<AboutPage />} />
+        <Route path="/contact" element={<ContactPage />} />
         <Route path="/login" element={<LoginView />} />
         <Route path="/signup" element={<ClinicSignupPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
@@ -65,15 +74,12 @@ export const App: React.FC = () => {
 
         {/* Authenticated Application Routes wrapped in MainLayout */}
         <Route
-          path="/"
           element={
             <ProtectedRoute>
               <MainLayout />
             </ProtectedRoute>
           }
         >
-          {/* Default Root Redirect */}
-          <Route index element={<RootRedirect />} />
           <Route path="change-password" element={<ChangePasswordPage />} />
 
           {/* Core Routed Pages */}
@@ -118,6 +124,15 @@ export const App: React.FC = () => {
             element={
               <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
                 <AuditLogsPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="enquiries"
+            element={
+              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                <EnquiriesPage />
               </ProtectedRoute>
             }
           />

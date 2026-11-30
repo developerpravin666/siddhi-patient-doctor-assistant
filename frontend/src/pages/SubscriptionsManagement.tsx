@@ -11,10 +11,17 @@ import {
   X,
   Save,
   Building2,
+  Sliders,
 } from 'lucide-react';
 import { z } from 'zod';
-import { ClinicSubscription } from '../types';
-import { getSubscriptions, updateSubscription, renewSubscription } from '../api/client';
+import { ClinicSubscription, SubscriptionPlanConfig } from '../types';
+import {
+  getSubscriptions,
+  updateSubscription,
+  renewSubscription,
+  getSubscriptionPlans,
+  updateSubscriptionPlan,
+} from '../api/client';
 import { DataTable, ColumnDef } from '../components/DataTable';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { useConfirm } from '../context/ConfirmationContext';
@@ -37,7 +44,10 @@ const subscriptionEditSchema = z.object({
 });
 
 export const SubscriptionsManagement: React.FC = () => {
+  const [activeView, setActiveView] = useState<'clinics' | 'plans'>('clinics');
   const [items, setItems] = useState<ClinicSubscription[]>([]);
+  const [planConfigs, setPlanConfigs] = useState<SubscriptionPlanConfig[]>([]);
+  const [savingPlanKey, setSavingPlanKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
@@ -64,14 +74,46 @@ export const SubscriptionsManagement: React.FC = () => {
   const loadSubscriptions = useCallback(async () => {
     try {
       setLoading(true);
-      const data = await getSubscriptions();
-      setItems(data);
+      const [subsData, plansData] = await Promise.all([
+        getSubscriptions(),
+        getSubscriptionPlans(),
+      ]);
+      setItems(subsData);
+      setPlanConfigs(plansData);
     } catch (err: any) {
       showToast(err.response?.data?.detail || 'Failed to load subscriptions', 'error');
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handlePlanFieldChange = (planKey: string, field: keyof SubscriptionPlanConfig, value: any) => {
+    setPlanConfigs((prev) =>
+      prev.map((p) => (p.plan_key === planKey ? { ...p, [field]: value } : p))
+    );
+  };
+
+  const handleSavePlanConfig = async (cfg: SubscriptionPlanConfig) => {
+    try {
+      setSavingPlanKey(cfg.plan_key);
+      const updated = await updateSubscriptionPlan(cfg.plan_key, {
+        display_name: cfg.display_name,
+        description: cfg.description || '',
+        monthly_price: Number(cfg.monthly_price) || 0,
+        max_doctors: Math.max(1, Number(cfg.max_doctors) || 1),
+        max_staff: Math.max(1, Number(cfg.max_staff) || 1),
+        discount_3m_pct: Math.min(90, Math.max(0, Number(cfg.discount_3m_pct) || 0)),
+        discount_1y_pct: Math.min(90, Math.max(0, Number(cfg.discount_1y_pct) || 0)),
+        is_active: cfg.is_active,
+      });
+      setPlanConfigs((prev) => prev.map((p) => (p.plan_key === updated.plan_key ? updated : p)));
+      showToast(`Saved ${updated.display_name} pricing & discounts`);
+    } catch (err: any) {
+      showToast(err.response?.data?.detail || 'Failed to save plan settings', 'error');
+    } finally {
+      setSavingPlanKey(null);
+    }
+  };
 
   useEffect(() => {
     loadSubscriptions();
@@ -96,7 +138,8 @@ export const SubscriptionsManagement: React.FC = () => {
 
   const handlePlanChange = (nextPlan: string) => {
     setPlan(nextPlan);
-    const preset = PLAN_PRESETS[nextPlan];
+    const liveCfg = planConfigs.find((p) => p.plan_key === nextPlan);
+    const preset = liveCfg || PLAN_PRESETS[nextPlan];
     if (preset) {
       setMaxDoctors(preset.max_doctors);
       setMaxStaff(preset.max_staff);
@@ -182,10 +225,10 @@ export const SubscriptionsManagement: React.FC = () => {
     }
   };
 
-  const handleQuickRenew = async (sub: ClinicSubscription, days = 30) => {
+  const handleQuickRenew = async (sub: ClinicSubscription, days = 30, label?: string) => {
     try {
       await renewSubscription(sub.tenant_id, { days });
-      showToast(`Extended ${sub.clinic_name} by +${days} days`);
+      showToast(`Extended ${sub.clinic_name} by ${label || `+${days} days`}`);
       loadSubscriptions();
     } catch (err: any) {
       showToast(err.response?.data?.detail || 'Failed to renew subscription', 'error');
@@ -321,13 +364,27 @@ export const SubscriptionsManagement: React.FC = () => {
       align: 'right',
       sortable: false,
       render: (sub) => (
-        <div className="flex items-center justify-end gap-1.5">
+        <div className="flex items-center justify-end gap-1">
           <button
-            onClick={() => handleQuickRenew(sub, 30)}
+            onClick={() => handleQuickRenew(sub, 30, '1 Month (+30d)')}
             className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-semibold transition inline-flex items-center gap-1"
-            title="Extend expiry by 30 days"
+            title="Extend expiry by 1 Month (30 days)"
           >
-            <CalendarPlus className="w-3 h-3" /> +30d
+            <CalendarPlus className="w-3 h-3" /> +1M
+          </button>
+          <button
+            onClick={() => handleQuickRenew(sub, 90, '3 Months (+90d)')}
+            className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-semibold transition"
+            title="Extend expiry by 3 Months (90 days)"
+          >
+            +3M
+          </button>
+          <button
+            onClick={() => handleQuickRenew(sub, 365, '1 Year (+365d)')}
+            className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-semibold transition"
+            title="Extend expiry by 1 Year (365 days)"
+          >
+            +1Y
           </button>
           <button
             onClick={() => handleToggleActive(sub)}
@@ -366,6 +423,159 @@ export const SubscriptionsManagement: React.FC = () => {
         </div>
       )}
 
+      {/* Top View Switcher */}
+      <div className="flex items-center justify-between gap-2 pb-1">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveView('clinics')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+              activeView === 'clinics'
+                ? 'bg-purple-600 text-white'
+                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <CreditCard className="w-3.5 h-3.5" />
+            <span>Clinic Subscriptions</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('plans')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+              activeView === 'plans'
+                ? 'bg-purple-600 text-white'
+                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>Plans, Pricing &amp; Discounts</span>
+          </button>
+        </div>
+      </div>
+
+      {activeView === 'plans' ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          {planConfigs.map((cfg) => {
+            const total3m = Math.round(cfg.monthly_price * 3 * (100 - (cfg.discount_3m_pct || 0)) / 100);
+            const total1y = Math.round(cfg.monthly_price * 12 * (100 - (cfg.discount_1y_pct || 0)) / 100);
+            return (
+              <div key={cfg.plan_key} className="ui-card space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800">
+                      {cfg.plan_key}
+                    </span>
+                    <input
+                      type="text"
+                      value={cfg.display_name}
+                      onChange={(e) => handlePlanFieldChange(cfg.plan_key, 'display_name', e.target.value)}
+                      className="ui-input h-7 w-36 font-bold"
+                    />
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cfg.is_active}
+                      onChange={(e) => handlePlanFieldChange(cfg.plan_key, 'is_active', e.target.checked)}
+                      className="rounded text-purple-600"
+                    />
+                    <span>Active</span>
+                  </label>
+                </div>
+
+                <div>
+                  <label className="ui-label">Description</label>
+                  <input
+                    type="text"
+                    value={cfg.description || ''}
+                    onChange={(e) => handlePlanFieldChange(cfg.plan_key, 'description', e.target.value)}
+                    className="ui-input"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="ui-label">Monthly Price (₹)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={cfg.monthly_price}
+                      onChange={(e) => handlePlanFieldChange(cfg.plan_key, 'monthly_price', Number(e.target.value))}
+                      className="ui-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="ui-label">3M Discount (%)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={90}
+                      value={cfg.discount_3m_pct}
+                      onChange={(e) => handlePlanFieldChange(cfg.plan_key, 'discount_3m_pct', Number(e.target.value))}
+                      className="ui-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="ui-label">1Y Discount (%)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={90}
+                      value={cfg.discount_1y_pct}
+                      onChange={(e) => handlePlanFieldChange(cfg.plan_key, 'discount_1y_pct', Number(e.target.value))}
+                      className="ui-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="ui-label">Max Doctors</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={cfg.max_doctors}
+                      onChange={(e) => handlePlanFieldChange(cfg.plan_key, 'max_doctors', Number(e.target.value))}
+                      className="ui-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="ui-label">Max Staff</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={cfg.max_staff}
+                      onChange={(e) => handlePlanFieldChange(cfg.plan_key, 'max_staff', Number(e.target.value))}
+                      className="ui-input"
+                    />
+                  </div>
+                </div>
+
+                {cfg.monthly_price > 0 && (
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                    <span>1M: <b>₹{cfg.monthly_price.toLocaleString()}</b></span>
+                    <span>3M ({cfg.discount_3m_pct}% off): <b>₹{total3m.toLocaleString()}</b></span>
+                    <span>1Y ({cfg.discount_1y_pct}% off): <b>₹{total1y.toLocaleString()}</b></span>
+                  </div>
+                )}
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    disabled={savingPlanKey === cfg.plan_key}
+                    onClick={() => handleSavePlanConfig(cfg)}
+                    className="ui-btn-primary bg-purple-600 hover:bg-purple-700"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{savingPlanKey === cfg.plan_key ? 'Saving...' : 'Save Plan'}</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <>
       {/* Compact Subscription KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <div className="ui-card py-3">
@@ -434,6 +644,8 @@ export const SubscriptionsManagement: React.FC = () => {
           </button>
         }
       />
+        </>
+      )}
 
       {/* Edit Subscription Modal */}
       {editingItem && (

@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { Appointment, Doctor, Clinic, Patient, DashboardStats, AdminUser, Tenant, ClinicSubscription, BillingSummary, SubscriptionInvoice, AuditLog, WhatsAppConfig, Specialization, WebhookEvent } from '../types';
+import { Appointment, Doctor, Clinic, Patient, DashboardStats, AdminUser, Tenant, ClinicSubscription, SubscriptionPlanConfig, BillingSummary, SubscriptionInvoice, AuditLog, Enquiry, WhatsAppConfig, Specialization, WebhookEvent } from '../types';
 import { API_BASE_URL, getApiBaseUrl } from '../config';
 
 export { API_BASE_URL, getApiBaseUrl };
@@ -637,6 +637,55 @@ export const getAuditLogs = async (params?: {
 }): Promise<PaginatedList<AuditLog>> => {
   const res = await api.get('/api/v1/admin/audit-logs', { params });
   return wrapPaginatedResponse<AuditLog>(res);
+};
+
+export const getSubscriptionPlans = async (): Promise<SubscriptionPlanConfig[]> => {
+  const res = await api.get('/api/v1/admin/subscription-plans');
+  return res.data;
+};
+
+export const updateSubscriptionPlan = async (
+  planKey: string,
+  data: {
+    display_name?: string;
+    description?: string;
+    monthly_price?: number;
+    max_doctors?: number;
+    max_staff?: number;
+    trial_days?: number;
+    discount_3m_pct?: number;
+    discount_1y_pct?: number;
+    is_active?: boolean;
+  }
+): Promise<SubscriptionPlanConfig> => {
+  const res = await api.put(`/api/v1/admin/subscription-plans/${planKey}`, data);
+  return res.data;
+};
+
+export const getPublicPlansApi = async (): Promise<SubscriptionPlanConfig[]> => {
+  const res = await api.get('/api/v1/auth/public-plans');
+  return res.data;
+};
+
+export const submitEnquiryApi = async (data: {
+  full_name: string;
+  clinic_name?: string;
+  email: string;
+  phone: string;
+  message: string;
+}): Promise<Enquiry> => {
+  const res = await api.post('/api/v1/auth/enquiries', data);
+  return res.data;
+};
+
+export const getEnquiriesApi = async (status_filter?: string): Promise<Enquiry[]> => {
+  const res = await api.get('/api/v1/admin/enquiries', { params: { status_filter } });
+  return res.data;
+};
+
+export const updateEnquiryStatusApi = async (id: string, status: string): Promise<Enquiry> => {
+  const res = await api.patch(`/api/v1/admin/enquiries/${id}`, null, { params: { status } });
+  return res.data;
 };
 
 export default api;

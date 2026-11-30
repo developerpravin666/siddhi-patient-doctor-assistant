@@ -93,6 +93,32 @@ export interface AuditLog {
   created_at: string;
 }
 
+export interface SubscriptionPlanConfig {
+  id: string;
+  plan_key: string;
+  display_name: string;
+  description?: string | null;
+  monthly_price: number;
+  max_doctors: number;
+  max_staff: number;
+  trial_days: number;
+  discount_3m_pct: number;
+  discount_1y_pct: number;
+  is_active: boolean;
+  updated_at: string;
+}
+
+export interface Enquiry {
+  id: string;
+  full_name: string;
+  clinic_name?: string | null;
+  email: string;
+  phone: string;
+  message: string;
+  status: 'NEW' | 'CONTACTED' | 'CLOSED' | string;
+  created_at: string;
+}
+
 export interface Tenant {
   id: string;
   name: string;
