@@ -63,7 +63,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (userRole === 'SUPER_ADMIN') {
       return [
         {
-          title: 'Platform Administration',
+          title: 'Platform',
           items: [
             {
               id: 'tenants',
@@ -82,21 +82,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {
               id: 'users',
               path: '/users',
-              label: 'User Accounts',
+              label: 'Team & Users',
               icon: UserCog,
               isVisible: true,
             },
             {
               id: 'specializations',
               path: '/specializations',
-              label: 'Specializations Master',
+              label: 'Specializations',
               icon: Stethoscope,
               isVisible: true,
             },
             {
               id: 'webhook-events',
               path: '/webhook-events',
-              label: 'Webhook Stream',
+              label: 'Webhook Logs',
               icon: Radio,
               badge: 'Live',
               badgeColor: 'bg-emerald-900/60 text-emerald-300 border-emerald-700/60',
@@ -105,56 +105,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ],
         },
         {
-          title: 'Clinic Management (Active Context)',
+          title: 'Clinic Workspace',
           items: [
             {
               id: 'dashboard',
               path: '/dashboard',
-              label: 'Dashboard & KPIs',
+              label: 'Dashboard',
               icon: LayoutDashboard,
               isVisible: true,
             },
             {
               id: 'appointments',
               path: '/appointments',
-              label: 'Appointments Queue',
+              label: 'Appointments',
               icon: CalendarDays,
               isVisible: true,
             },
             {
               id: 'doctors',
               path: '/doctors',
-              label: 'Doctors & Schedules',
+              label: 'Doctors',
               icon: UserCheck,
               isVisible: true,
             },
             {
               id: 'patients',
               path: '/patients',
-              label: 'Patients Directory',
+              label: 'Patients',
               icon: Users,
               isVisible: true,
             },
             {
               id: 'whatsapp-config',
               path: '/whatsapp-config',
-              label: 'WhatsApp API & Bot',
+              label: 'WhatsApp Integration',
               icon: MessageSquare,
               isVisible: true,
             },
             {
               id: 'settings',
               path: '/settings',
-              label: 'Clinic & Reminders',
+              label: 'Settings',
               icon: Settings,
               isVisible: true,
             },
             {
               id: 'simulator',
               path: '/simulator',
-              label: 'WhatsApp Simulator',
+              label: 'Chat Simulator',
               icon: MessageSquare,
-              badge: 'AI Chat',
+              badge: 'AI',
               badgeColor: 'bg-blue-900/60 text-blue-300 border-blue-700/60',
               isVisible: true,
             },
@@ -163,7 +163,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ];
     }
 
-    // 2. CLINIC ADMIN (Doctor): Regrouped into Clinic Operations & Practice Settings
+    // 2. CLINIC ADMIN (Doctor): Clinic Operations & Settings
     if (userRole === 'CLINIC_ADMIN') {
       return [
         {
@@ -179,21 +179,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {
               id: 'appointments',
               path: '/appointments',
-              label: 'Live Appointments Queue',
+              label: 'Appointments',
               icon: CalendarDays,
               isVisible: true,
             },
             {
               id: 'doctors',
               path: '/doctors',
-              label: 'Doctors & Schedules',
+              label: 'Doctors',
               icon: UserCheck,
               isVisible: true,
             },
             {
               id: 'patients',
               path: '/patients',
-              label: 'Patients Directory',
+              label: 'Patients',
               icon: Users,
               isVisible: true,
             },
@@ -207,28 +207,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {
               id: 'simulator',
               path: '/simulator',
-              label: 'WhatsApp Simulator',
+              label: 'Chat Simulator',
               icon: MessageSquare,
-              badge: 'AI Chat',
+              badge: 'AI',
               badgeColor: 'bg-blue-900/60 text-blue-300 border-blue-700/60',
               isVisible: true,
             },
           ],
         },
         {
-          title: 'Practice Settings & Team',
+          title: 'Settings & Team',
           items: [
             {
               id: 'users',
               path: '/users',
-              label: 'Staff Accounts',
+              label: 'Team & Users',
               icon: UserCog,
               isVisible: true,
             },
             {
               id: 'settings',
               path: '/settings',
-              label: 'Clinic & Reminders',
+              label: 'Settings',
               icon: Settings,
               isVisible: true,
             },
@@ -240,35 +240,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // 3. RECEPTIONIST (Front Desk): Strictly permitted front desk operations
     return [
       {
-        title: 'Front Desk Operations',
+        title: 'Front Desk',
         items: [
           {
             id: 'appointments',
             path: '/appointments',
-            label: 'Appointments Queue',
+            label: 'Appointments',
             icon: CalendarDays,
             isVisible: currentUser?.permissions?.appointments?.view !== false,
           },
           {
             id: 'patients',
             path: '/patients',
-            label: 'Patients Directory',
+            label: 'Patients',
             icon: Users,
             isVisible: currentUser?.permissions?.patients?.view !== false,
           },
           {
             id: 'doctors',
             path: '/doctors',
-            label: 'Doctors & Schedules',
+            label: 'Doctors',
             icon: UserCheck,
             isVisible: currentUser?.permissions?.doctors?.view !== false,
           },
           {
             id: 'simulator',
             path: '/simulator',
-            label: 'WhatsApp Simulator',
+            label: 'Chat Simulator',
             icon: MessageSquare,
-            badge: 'AI Chat',
+            badge: 'AI',
             badgeColor: 'bg-blue-900/60 text-blue-300 border-blue-700/60',
             isVisible: currentUser?.permissions?.simulator?.view !== false,
           },
@@ -349,7 +349,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center justify-between text-xs">
             <span className="flex items-center gap-1.5 text-slate-400 font-medium">
               <Clock className="w-3.5 h-3.5 text-amber-400" />
-              <span>Reminders Job</span>
+              <span>Reminders</span>
             </span>
             <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-400">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
@@ -357,12 +357,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </div>
           <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-700/40">
-            <span>Pending 1h Alerts:</span>
+            <span>Pending (1h):</span>
             <span className="font-bold text-white px-1.5 py-0.2 bg-slate-700 rounded-md">
               {pendingRemindersCount}
             </span>
           </div>
         </div>
+        <p className="text-[10px] text-slate-500 text-center mt-2.5 font-medium">
+          DPS Software Solutions
+        </p>
       </div>
     </aside>
   );

@@ -85,7 +85,7 @@ export const Dashboard: React.FC<DashboardProps> = (props) => {
         <div>
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 text-xs font-semibold backdrop-blur-sm mb-2">
             <Sparkles className="w-3.5 h-3.5 text-emerald-200" />
-            Meta WhatsApp Receptionist Online
+            AI Assistant Active
           </div>
           <h2 className="text-xl font-bold tracking-tight">Clinic Overview</h2>
           <p className="text-brand-100 text-xs max-w-xl mt-0.5">
@@ -97,7 +97,7 @@ export const Dashboard: React.FC<DashboardProps> = (props) => {
             onClick={() => handleNavigate('/simulator')}
             className="px-3.5 py-2 rounded-lg bg-white text-brand-700 font-semibold text-xs hover:bg-brand-50 transition shadow-sm flex items-center gap-1.5"
           >
-            <MessageSquare className="w-3.5 h-3.5 text-brand-600" /> WhatsApp Test
+            <MessageSquare className="w-3.5 h-3.5 text-brand-600" /> Open Simulator
           </button>
           <button
             onClick={handleRefresh}

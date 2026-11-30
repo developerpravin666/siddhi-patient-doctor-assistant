@@ -79,6 +79,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
           <div className="w-11 h-11 mx-auto rounded-xl bg-gradient-to-tr from-brand-600 to-emerald-400 flex items-center justify-center text-white shadow-md shadow-brand-500/30">
             <Stethoscope className="w-5 h-5" />
           </div>
+          <p className="text-[11px] font-bold uppercase tracking-wider text-brand-600">
+            DPS Software Solutions
+          </p>
           <h2 className="text-lg font-bold text-slate-900 tracking-tight">Clinic Portal Sign In</h2>
           <p className="text-xs text-slate-500">Enter your credentials to continue</p>
         </div>
@@ -170,7 +173,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
 
         <div className="text-center text-[11px] text-slate-400 flex items-center justify-center gap-1 pt-1 border-t border-slate-100">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-          <span>Secured with JWT &amp; Role-Based Access</span>
+          <span>Powered by DPS Software Solutions</span>
         </div>
       </div>
     </div>

@@ -15,8 +15,8 @@ import {
   Pause
 } from 'lucide-react';
 import { useOutletContext, useNavigate } from 'react-router-dom';
-import { Appointment, UserRole, AdminUser, AppContextType } from '../types';
-import { getAppointments, updateAppointmentStatus } from '../api/client';
+import { Appointment, Doctor, UserRole, AdminUser, AppContextType } from '../types';
+import { getAppointments, getDoctors, updateAppointmentStatus } from '../api/client';
 import { DataTable, ColumnDef } from '../components/DataTable';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { useConfirm } from '../context/ConfirmationContext';
@@ -76,8 +76,10 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
   const [fromDate, setFromDate] = useState<string>(todayStr);
   const [toDate, setToDate] = useState<string>(todayStr);
 
-  // Status & Search & Sorting & Pagination state
+  // Status & Doctor & Search & Sorting & Pagination state
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [doctorFilter, setDoctorFilter] = useState('ALL');
+  const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [sortKey, setSortKey] = useState<string | null>('appointment_date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -106,11 +108,19 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date>(new Date());
   const timerRef = useRef<any>(null);
 
+  // Load doctors list for filter dropdown
+  useEffect(() => {
+    getDoctors()
+      .then((docs) => setDoctors(docs))
+      .catch((err) => console.warn('Failed to load doctors for filter:', err));
+  }, []);
+
   // Fetch appointments from backend with parameters
   const fetchAppointments = useCallback(async (overrides?: {
     fromDate?: string;
     toDate?: string;
     statusFilter?: string;
+    doctorFilter?: string;
     search?: string;
     sortKey?: string | null;
     sortDir?: 'asc' | 'desc';
@@ -126,6 +136,7 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
       const effFromDate = overrides?.fromDate !== undefined ? overrides.fromDate : fromDate;
       const effToDate = overrides?.toDate !== undefined ? overrides.toDate : toDate;
       const effStatus = overrides?.statusFilter !== undefined ? overrides.statusFilter : statusFilter;
+      const effDoctor = overrides?.doctorFilter !== undefined ? overrides.doctorFilter : doctorFilter;
       const effSearch = overrides?.search !== undefined ? overrides.search : searchTerm;
       const effSortKey = overrides?.sortKey !== undefined ? overrides.sortKey : sortKey;
       const effSortDir = overrides?.sortDir !== undefined ? overrides.sortDir : sortDir;
@@ -136,6 +147,7 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
       if (effFromDate) params.from_date = effFromDate;
       if (effToDate) params.to_date = effToDate;
       if (effStatus && effStatus !== 'ALL') params.status = effStatus;
+      if (effDoctor && effDoctor !== 'ALL') params.doctor_id = effDoctor;
 
       if (effMode === 'server') {
         if (effSearch) params.search = effSearch;
@@ -154,7 +166,7 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
     } finally {
       setLoading(false);
     }
-  }, [gridMode, fromDate, toDate, statusFilter, searchTerm, sortKey, sortDir, page, pageSize]);
+  }, [gridMode, fromDate, toDate, statusFilter, doctorFilter, searchTerm, sortKey, sortDir, page, pageSize]);
 
   // Auto-refresh interval lifecycle (Requirements 5 & 6)
   useEffect(() => {
@@ -572,27 +584,52 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
         searchTerm={searchTerm}
         onParamsChange={handleDataTableParamsChange}
         extraFilters={
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-xs font-semibold text-slate-400 flex items-center gap-1 mr-1">
-              <Filter className="w-3.5 h-3.5" /> Status:
-            </span>
-            {['ALL', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'RESCHEDULED'].map((st) => (
-              <button
-                key={st}
-                onClick={() => {
-                  setStatusFilter(st);
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="w-52">
+              <SearchableSelect
+                size="sm"
+                placeholder="All Doctors"
+                searchPlaceholder="Search doctor..."
+                value={doctorFilter}
+                onChange={(val) => {
+                  const nextDoc = val || 'ALL';
+                  setDoctorFilter(nextDoc);
                   setPage(1);
-                  fetchAppointments({ statusFilter: st, page: 1 });
+                  fetchAppointments({ doctorFilter: nextDoc, page: 1 });
                 }}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition whitespace-nowrap ${
-                  statusFilter === st
-                    ? 'bg-indigo-600 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {st}
-              </button>
-            ))}
+                options={[
+                  { value: 'ALL', label: 'All Doctors' },
+                  ...doctors.map((d) => ({
+                    value: d.id,
+                    label: d.name,
+                    subLabel: d.specialty,
+                  })),
+                ]}
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-xs font-semibold text-slate-400 flex items-center gap-1 mr-1">
+                <Filter className="w-3.5 h-3.5" /> Status:
+              </span>
+              {['ALL', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'RESCHEDULED'].map((st) => (
+                <button
+                  key={st}
+                  onClick={() => {
+                    setStatusFilter(st);
+                    setPage(1);
+                    fetchAppointments({ statusFilter: st, page: 1 });
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition whitespace-nowrap ${
+                    statusFilter === st
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
           </div>
         }
         actionButton={

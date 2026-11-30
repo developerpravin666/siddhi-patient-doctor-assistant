@@ -375,8 +375,8 @@ export const Doctors: React.FC<DoctorsProps> = (props) => {
 
       {/* DataTable with Search, Sort, Pagination, and Specialization Filter */}
       <DataTable<Doctor>
-        title="Doctors & Consultation Schedules"
-        subtitle="Physicians by master specializations, time margins (5, 10, 15 min), and active consultation slots"
+        title="Doctors"
+        subtitle="Manage doctor profiles, specializations, and consultation schedules"
         data={gridMode === 'server' ? doctors : filteredDoctors}
         columns={columns}
         keyExtractor={(d) => d.id}
@@ -422,18 +422,18 @@ export const Doctors: React.FC<DoctorsProps> = (props) => {
 
             <Link
               to="/specializations"
-              className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs transition flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs transition flex items-center gap-1.5"
             >
               <Layers className="w-3.5 h-3.5 text-slate-500" />
-              Specializations Master
+              Specializations
             </Link>
 
             {canCreate ? (
               <button
                 onClick={() => navigate('/doctors/new')}
-                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm transition shadow-sm flex items-center gap-2 shrink-0"
+                className="ui-btn-primary"
               >
-                <Plus className="w-4 h-4" /> Add Doctor Profile
+                <Plus className="w-3.5 h-3.5" /> Add Doctor
               </button>
             ) : (
               <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-600 text-xs font-semibold">

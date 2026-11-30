@@ -180,7 +180,7 @@ export const TenantsManagement: React.FC<{ defaultMode?: 'server' | 'client' }> 
     },
     {
       key: 'created_at',
-      header: 'Onboarded',
+      header: 'Created',
       sortable: true,
       sortValue: (t: Tenant) => t.created_at,
       render: (tenant: Tenant) => (
@@ -246,7 +246,7 @@ export const TenantsManagement: React.FC<{ defaultMode?: 'server' | 'client' }> 
             <span>Add Clinic</span>
           </button>
         }
-        emptyMessage="No clinic tenants found."
+        emptyMessage="No clinics found."
         defaultPageSize={10}
         initialSortKey="created_at"
         initialSortDir="desc"

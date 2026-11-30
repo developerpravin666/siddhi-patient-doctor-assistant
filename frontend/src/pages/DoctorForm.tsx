@@ -443,7 +443,7 @@ export const DoctorForm: React.FC = () => {
                 Medical Specializations <span className="text-rose-500">*</span>
               </h2>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Pick all applicable specialties from the master catalog.
+                Select all applicable specializations.
               </p>
             </div>
 
@@ -453,7 +453,7 @@ export const DoctorForm: React.FC = () => {
               className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800 bg-indigo-50 px-2.5 py-1 rounded-lg transition"
             >
               <Plus className="w-3.5 h-3.5" />
-              Manage Specializations Master
+              Manage Specializations
             </Link>
           </div>
 

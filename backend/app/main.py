@@ -60,7 +60,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Siddhi Patient-Doctor Assistant API",
+    title="DPS Software Solutions - Clinic Management API",
     description="Multi-tenant AI Medical Receptionist & Appointment Booking Engine",
     version="1.0.0",
     lifespan=lifespan

@@ -1690,7 +1690,7 @@ async def test_whatsapp_connection(
     clinic_name = clinic.name if clinic else "Clinic"
     test_msg = (
         f"✅ *WhatsApp API Test Successful!*\n\n"
-        f"Connected to *Siddhi Patient-Doctor Assistant* for *{clinic_name}*.\n"
+        f"Connected to *DPS Software Solutions* for *{clinic_name}*.\n"
         f"• *Authorized Staff:* {current_user.full_name}\n"
         f"• *Timestamp:* {now_str}\n\n"
         f"Your Meta WhatsApp Cloud API credentials are live and ready for patient booking interactions."
