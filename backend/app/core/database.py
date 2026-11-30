@@ -333,6 +333,36 @@ async def init_db():
                     );
                     CREATE INDEX IF NOT EXISTS idx_webhook_events_created_at ON public.webhook_events (created_at DESC);
                     CREATE INDEX IF NOT EXISTS idx_webhook_events_sender_phone ON public.webhook_events (sender_phone);
+
+                    CREATE TABLE IF NOT EXISTS public.subscription_invoices (
+                        id VARCHAR(36) PRIMARY KEY,
+                        tenant_id VARCHAR(36) NOT NULL,
+                        clinic_name VARCHAR(150) NOT NULL,
+                        invoice_number VARCHAR(40) UNIQUE NOT NULL,
+                        plan VARCHAR(30) NOT NULL,
+                        amount INTEGER DEFAULT 0,
+                        currency VARCHAR(10) DEFAULT 'INR',
+                        status VARCHAR(20) DEFAULT 'PAID',
+                        payment_method VARCHAR(30) DEFAULT 'ONLINE',
+                        payment_reference VARCHAR(100),
+                        period_start TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                        period_end TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_sub_invoices_tenant ON public.subscription_invoices (tenant_id);
+
+                    CREATE TABLE IF NOT EXISTS public.audit_logs (
+                        id VARCHAR(36) PRIMARY KEY,
+                        actor_username VARCHAR(50) NOT NULL,
+                        actor_role VARCHAR(30) NOT NULL,
+                        tenant_id VARCHAR(36),
+                        action VARCHAR(80) NOT NULL,
+                        entity_type VARCHAR(50) NOT NULL,
+                        entity_id VARCHAR(60),
+                        details TEXT,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON public.audit_logs (created_at DESC);
                 """
                 for p_stmt in public_ddl.split(";"):
                     p_cleaned = p_stmt.strip()
@@ -426,7 +456,7 @@ async def init_db():
                         await conn.execute(text('SET search_path TO public;'))
                         public_tables = [
                             Base.metadata.tables[t]
-                            for t in ["tenants", "admin_users", "specializations", "webhook_events"]
+                            for t in ["tenants", "admin_users", "specializations", "webhook_events", "subscription_invoices", "audit_logs"]
                             if t in Base.metadata.tables
                         ]
                         if public_tables:

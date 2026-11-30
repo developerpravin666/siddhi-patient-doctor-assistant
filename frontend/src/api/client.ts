@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { Appointment, Doctor, Clinic, Patient, DashboardStats, AdminUser, Tenant, ClinicSubscription, WhatsAppConfig, Specialization, WebhookEvent } from '../types';
+import { Appointment, Doctor, Clinic, Patient, DashboardStats, AdminUser, Tenant, ClinicSubscription, BillingSummary, SubscriptionInvoice, AuditLog, WhatsAppConfig, Specialization, WebhookEvent } from '../types';
 import { API_BASE_URL, getApiBaseUrl } from '../config';
 
 export { API_BASE_URL, getApiBaseUrl };
@@ -113,6 +113,19 @@ export const resetPasswordApi = async (token: string, new_password: string): Pro
 
 export const changePasswordApi = async (current_password: string, new_password: string): Promise<{ status: string; message: string }> => {
   const res = await api.post('/api/v1/auth/change-password', { current_password, new_password });
+  return res.data;
+};
+
+export const signupClinicApi = async (data: {
+  clinic_name: string;
+  owner_name: string;
+  owner_email: string;
+  owner_phone: string;
+  password: string;
+}): Promise<{ access_token: string; user: AdminUser }> => {
+  const res = await api.post('/api/v1/auth/signup-clinic', data);
+  localStorage.setItem('siddhi_auth_token', res.data.access_token);
+  localStorage.setItem('siddhi_user', JSON.stringify(res.data.user));
   return res.data;
 };
 
@@ -599,6 +612,31 @@ export const renewSubscription = async (
 ): Promise<Tenant> => {
   const res = await api.post(`/api/v1/admin/subscriptions/${tenantId}/renew`, data);
   return res.data;
+};
+
+export const getMyBilling = async (): Promise<BillingSummary> => {
+  const res = await api.get('/api/v1/admin/billing/me');
+  return res.data;
+};
+
+export const upgradeMySubscription = async (data: {
+  subscription_plan: string;
+  months: number;
+  payment_method?: string;
+  payment_reference?: string;
+}): Promise<SubscriptionInvoice> => {
+  const res = await api.post('/api/v1/admin/billing/upgrade', data);
+  return res.data;
+};
+
+export const getAuditLogs = async (params?: {
+  search?: string;
+  action?: string;
+  page?: number;
+  page_size?: number;
+}): Promise<PaginatedList<AuditLog>> => {
+  const res = await api.get('/api/v1/admin/audit-logs', { params });
+  return wrapPaginatedResponse<AuditLog>(res);
 };
 
 export default api;

@@ -101,12 +101,23 @@ class Settings(BaseSettings):
 
     # Scheduler & Reminders
     REMINDER_CHECK_INTERVAL_SECONDS: int = 60
+    ENABLE_SCHEDULER: bool = True
     DEFAULT_CLINIC_TIMEZONE: str = "Asia/Kolkata"
 
-    # Admin JWT Authentication
+    # Admin JWT Authentication & Bootstrap
     JWT_SECRET: str = "super_secret_jwt_key_change_in_production_min_32_chars"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
+    SUPERADMIN_INITIAL_PASSWORD: str = "superadmin123"
+
+    # Password Reset / Notification Delivery (SMTP & Frontend URL)
+    FRONTEND_BASE_URL: str = "http://localhost:5173"
+    SMTP_HOST: Optional[str] = None
+    SMTP_PORT: int = 587
+    SMTP_USER: Optional[str] = None
+    SMTP_PASSWORD: Optional[str] = None
+    SMTP_FROM_EMAIL: Optional[str] = None
+    SMTP_USE_TLS: bool = True
 
     # Logging Configuration
     LOG_LEVEL: str = "INFO"
@@ -172,6 +183,19 @@ class Settings(BaseSettings):
         url = self.get_database_url()
         # Mask password between ':' and '@'
         return re.sub(r':([^/@]+)@', r':******@', url)
+
+    def validate_production_settings(self) -> None:
+        """
+        Validates critical security configuration when ENV=production.
+        """
+        if self.ENV.lower() == "production":
+            if self.JWT_SECRET == "super_secret_jwt_key_change_in_production_min_32_chars" or len(self.JWT_SECRET) < 32:
+                raise RuntimeError("FATAL: JWT_SECRET must be set to a strong >=32-char secret in production.")
+            if self.SUPERADMIN_INITIAL_PASSWORD == "superadmin123":
+                import logging
+                logging.getLogger("config").warning(
+                    "SECURITY WARNING: SUPERADMIN_INITIAL_PASSWORD is still set to default in production."
+                )
 
 
 settings = Settings()

@@ -9,14 +9,18 @@ import {
   XCircle,
   MapPin,
   RefreshCw,
-  AlertCircle
+  AlertCircle,
+  History,
+  Download,
+  X
 } from 'lucide-react';
 import { useOutletContext, useNavigate } from 'react-router-dom';
-import { Patient, UserRole, AdminUser, AppContextType } from '../types';
-import { getPatients, deletePatient, togglePatientStatus } from '../api/client';
+import { Appointment, Patient, UserRole, AdminUser, AppContextType } from '../types';
+import { getPatients, deletePatient, togglePatientStatus, getAppointments } from '../api/client';
 import { DataTable, ColumnDef } from '../components/DataTable';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { useConfirm } from '../context/ConfirmationContext';
+import { exportToCsv } from '../utils/csvExport';
 
 interface PatientsProps {
   patients?: Patient[];
@@ -38,6 +42,22 @@ export const Patients: React.FC<PatientsProps> = (props) => {
   const [sortKey, setSortKey] = useState<string | null>('full_name');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [historyPatient, setHistoryPatient] = useState<Patient | null>(null);
+  const [historyAppointments, setHistoryAppointments] = useState<Appointment[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+
+  const openHistoryModal = async (patient: Patient) => {
+    setHistoryPatient(patient);
+    setLoadingHistory(true);
+    try {
+      const res = await getAppointments({ search: patient.mobile_number, page: 1, page_size: 50 });
+      setHistoryAppointments(res);
+    } catch {
+      setHistoryAppointments([]);
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
   const [totalCount, setTotalCount] = useState<number>(0);
 
   const [patientsList, setPatientsList] = useState<Patient[]>(props.patients || []);
@@ -279,6 +299,14 @@ export const Patients: React.FC<PatientsProps> = (props) => {
       align: 'right',
       render: (patient) => (
         <div className="flex items-center justify-end gap-1.5">
+          <button
+            onClick={() => openHistoryModal(patient)}
+            title="View Visit History"
+            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg border border-transparent hover:border-indigo-200 transition"
+          >
+            <History className="w-3.5 h-3.5" />
+          </button>
+
           {canManage && (
             <button
               onClick={() => handleToggleStatus(patient)}
@@ -387,6 +415,30 @@ export const Patients: React.FC<PatientsProps> = (props) => {
         actionButton={
           <div className="flex items-center gap-2">
             <button
+              type="button"
+              onClick={() =>
+                exportToCsv(
+                  'patients.csv',
+                  ['Full Name', 'Mobile', 'Email', 'Gender', 'Age', 'Address', 'Status'],
+                  (gridMode === 'server' ? patients : filteredPatients).map((p) => [
+                    p.full_name,
+                    p.mobile_number,
+                    p.email || '',
+                    p.gender || '',
+                    p.age ?? '',
+                    p.address || '',
+                    p.is_active !== false ? 'ACTIVE' : 'INACTIVE',
+                  ])
+                )
+              }
+              disabled={(gridMode === 'server' ? patients : filteredPatients).length === 0}
+              className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition disabled:opacity-40 inline-flex items-center gap-1.5 text-xs font-semibold"
+              title="Export visible patients to CSV"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Export</span>
+            </button>
+            <button
               onClick={handleRefresh}
               disabled={loading}
               className="p-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 transition disabled:opacity-50"
@@ -404,6 +456,47 @@ export const Patients: React.FC<PatientsProps> = (props) => {
           </div>
         }
       />
+
+      {/* Patient Visit History Modal */}
+      {historyPatient && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">{historyPatient.full_name} — Visit History</h3>
+                <p className="text-[11px] text-slate-500 font-mono">{historyPatient.mobile_number}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryPatient(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 max-h-80 overflow-y-auto space-y-2">
+              {loadingHistory ? (
+                <p className="text-xs text-slate-400 text-center py-6">Loading visits...</p>
+              ) : historyAppointments.length === 0 ? (
+                <p className="text-xs text-slate-400 text-center py-6">No appointments found for this patient.</p>
+              ) : (
+                historyAppointments.map((appt) => (
+                  <div key={appt.id} className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <p className="font-bold text-slate-800">{appt.appointment_date} &middot; {appt.time_slot}</p>
+                      <p className="text-[11px] text-slate-500">{appt.doctor_name} &bull; {appt.clinic_name}</p>
+                      {appt.notes && <p className="text-[11px] text-slate-600 mt-1">{appt.notes}</p>}
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+                      {appt.status}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

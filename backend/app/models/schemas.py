@@ -56,6 +56,14 @@ class ChangePasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=6, max_length=128)
 
 
+class ClinicSignupRequest(BaseModel):
+    clinic_name: str = Field(..., min_length=2, max_length=100)
+    owner_name: str = Field(..., min_length=2, max_length=100)
+    owner_email: str = Field(..., min_length=5, max_length=100)
+    owner_phone: str = Field(..., min_length=10, max_length=20)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
 class AdminUserOut(BaseModel):
     id: str
     username: str
@@ -153,6 +161,63 @@ class SubscriptionOut(BaseModel):
     billing_notes: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+
+
+class SubscriptionInvoiceOut(BaseModel):
+    id: str
+    tenant_id: str
+    clinic_name: str
+    invoice_number: str
+    plan: str
+    amount: int
+    currency: str
+    status: str
+    payment_method: str
+    payment_reference: Optional[str] = None
+    period_start: datetime
+    period_end: datetime
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class BillingUpgradeRequest(BaseModel):
+    subscription_plan: str = Field(..., description="BASIC, PRO, ENTERPRISE")
+    months: int = Field(1, ge=1, le=24)
+    payment_method: str = Field("ONLINE", max_length=30)
+    payment_reference: Optional[str] = Field(None, max_length=100)
+
+
+class BillingSummaryOut(BaseModel):
+    tenant_id: str
+    clinic_name: str
+    subscription_plan: str
+    subscription_status: str
+    subscription_start_date: Optional[datetime] = None
+    subscription_end_date: Optional[datetime] = None
+    days_remaining: Optional[int] = None
+    max_doctors: int
+    max_staff: int
+    active_doctors_count: int
+    active_staff_count: int
+    monthly_price: int
+    invoices: List[SubscriptionInvoiceOut] = []
+
+
+class AuditLogOut(BaseModel):
+    id: str
+    actor_username: str
+    actor_role: str
+    tenant_id: Optional[str] = None
+    action: str
+    entity_type: str
+    entity_id: Optional[str] = None
+    details: Optional[str] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
 
 
 # -----------------------------------------------------------------------------

@@ -27,6 +27,7 @@ from app.models.schemas import (
     ForgotPasswordRequest,
     ResetPasswordRequest,
     ChangePasswordRequest,
+    ClinicSignupRequest,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -392,15 +393,73 @@ async def _update_user_password_everywhere(
             logger.warning(f"Could not sync password update to tenant schema: {e}")
 
 
+async def _deliver_password_reset(user: AdminUser, reset_token: str, db_session: AsyncSession) -> str:
+    """
+    Attempts to deliver a password reset link via configured SMTP or WhatsApp channel.
+    Returns delivery channel name ('smtp', 'whatsapp', or 'none').
+    """
+    reset_url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/reset-password?token={reset_token}"
+    recipient_email: Optional[str] = None
+    recipient_phone: Optional[str] = None
+
+    if user.tenant_id:
+        try:
+            tenant_row = (await db_session.execute(
+                select(Tenant).where(Tenant.id == user.tenant_id)
+            )).scalar_one_or_none()
+            if tenant_row:
+                recipient_email = tenant_row.owner_email
+                recipient_phone = tenant_row.owner_phone
+        except Exception:
+            pass
+
+    if settings.SMTP_HOST and recipient_email:
+        try:
+            import smtplib
+            from email.message import EmailMessage
+            msg = EmailMessage()
+            msg["Subject"] = "DPS Software Solutions - Password Reset Request"
+            msg["From"] = settings.SMTP_FROM_EMAIL or settings.SMTP_USER or "noreply@dpssoftware.local"
+            msg["To"] = recipient_email
+            msg.set_content(
+                f"Hello {user.full_name},\n\n"
+                f"Use the link below to reset your password (valid for 15 minutes):\n{reset_url}\n\n"
+                f"If you did not request this, you can safely ignore this message.\n"
+            )
+            with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as smtp:
+                if settings.SMTP_USE_TLS:
+                    smtp.starttls()
+                if settings.SMTP_USER and settings.SMTP_PASSWORD:
+                    smtp.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+                smtp.send_message(msg)
+            return "smtp"
+        except Exception as e:
+            logger.warning(f"SMTP password reset delivery failed: {e}")
+
+    if recipient_phone and settings.WHATSAPP_PHONE_NUMBER_ID and settings.WHATSAPP_ACCESS_TOKEN:
+        try:
+            from app.services.whatsapp_service import WhatsAppService
+            wa_svc = WhatsAppService()
+            sent = await wa_svc.send_text_message(
+                recipient_phone,
+                f"Password reset link for *{user.username}* (valid 15 min):\n{reset_url}"
+            )
+            if sent:
+                return "whatsapp"
+        except Exception as e:
+            logger.warning(f"WhatsApp password reset delivery failed: {e}")
+
+    return "none"
+
+
 @router.post("/forgot-password", dependencies=[Depends(login_rate_limiter)])
 async def forgot_password(
     payload: ForgotPasswordRequest,
     db_session: AsyncSession = Depends(get_db)
 ):
     """
-    Issues a short-lived (15 min) signed password-reset token for the given username.
-    In development mode, returns `reset_token` directly for testing; in production,
-    returns a generic message and logs/dispatches via configured channel.
+    Issues a short-lived (15 min) single-use signed password-reset token for the given username.
+    In production, dispatches via SMTP email or WhatsApp when configured.
     """
     from sqlalchemy import text
 
@@ -432,11 +491,13 @@ async def forgot_password(
         },
         expires_delta=timedelta(minutes=15),
     )
-    logger.info(f"Password reset token generated for user '{user.username}'")
+    delivery_channel = await _deliver_password_reset(user, reset_token, db_session)
+    logger.info(f"Password reset token generated for user '{user.username}' (delivery={delivery_channel})")
 
     resp = {
         "status": "OK",
         "message": "If an account with that username exists, a password reset link/token has been generated.",
+        "delivery": delivery_channel,
     }
     if settings.ENV.lower() != "production":
         resp["reset_token"] = reset_token
@@ -515,6 +576,149 @@ async def change_password(
     await db_session.commit()
     logger.info(f"Password changed by user '{current_user.username}'")
     return {"status": "OK", "message": "Password changed successfully."}
+
+
+@router.post("/signup-clinic", response_model=TokenResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(login_rate_limiter)])
+async def signup_clinic(
+    payload: ClinicSignupRequest,
+    db_session: AsyncSession = Depends(get_db)
+):
+    """
+    Public self-serve 14-day Free Trial clinic registration.
+    Provisions an isolated tenant workspace, clinic profile, and CLINIC_ADMIN account.
+    """
+    import json
+    import uuid
+    from sqlalchemy import text
+    from app.core.database import provision_tenant_schema
+    from app.models.domain import Clinic
+
+    base_schema = sanitize_schema_name(f"clinic_{payload.clinic_name}")
+    existing_schema = (await db_session.execute(
+        select(Tenant.id).where(Tenant.schema_name == base_schema)
+    )).scalar_one_or_none()
+    schema_name = f"{base_schema[:54]}_{uuid.uuid4().hex[:6]}" if existing_schema else base_schema
+
+    await provision_tenant_schema(schema_name)
+
+    now_utc = datetime.now(timezone.utc)
+    end_utc = now_utc + timedelta(days=14)
+    tenant = Tenant(
+        name=payload.clinic_name.strip(),
+        schema_name=schema_name,
+        owner_name=payload.owner_name.strip(),
+        owner_phone=payload.owner_phone.strip(),
+        owner_email=payload.owner_email.strip().lower(),
+        status="ACTIVE",
+        is_active=True,
+        subscription_plan="TRIAL",
+        subscription_status="ACTIVE",
+        subscription_start_date=now_utc,
+        subscription_end_date=end_utc,
+        max_doctors=2,
+        max_staff=3,
+        monthly_price=0,
+    )
+    db_session.add(tenant)
+    await db_session.flush()
+
+    clinic_id = f"clinic_{tenant.id[:8]}"
+    clinic = Clinic(
+        id=clinic_id,
+        tenant_id=tenant.id,
+        name=payload.clinic_name.strip(),
+        address="Main Clinic Address",
+        phone=payload.owner_phone.strip(),
+        timezone="Asia/Kolkata",
+        consultation_hours="Mon - Sat: 9:00 AM - 7:00 PM",
+    )
+
+    email_local = payload.owner_email.split("@")[0].strip().lower()
+    base_uname = "".join(ch for ch in email_local if ch.isalnum() or ch in ("_", "-"))[:30] or f"admin_{tenant.id[:6]}"
+    username = base_uname
+    if (await db_session.execute(select(AdminUser.id).where(AdminUser.username == username))).scalar_one_or_none():
+        username = f"{base_uname}_{tenant.id[:4]}"
+
+    hashed_pwd = get_password_hash(payload.password.strip())
+    perms = get_default_permissions("CLINIC_ADMIN")
+    admin_id = str(uuid.uuid4())
+
+    if is_postgres():
+        await db_session.execute(text(f'SET search_path TO "{schema_name}", public;'))
+        db_session.add(clinic)
+        await db_session.flush()
+        await db_session.execute(text(f"""
+            INSERT INTO "{schema_name}".admin_users
+            (id, username, hashed_password, full_name, role, tenant_id, clinic_id, permissions, is_active, created_at, updated_at)
+            VALUES (:id, :u, :p, :fn, 'CLINIC_ADMIN', :tid, :cid, CAST(:perms AS json), TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ON CONFLICT (id) DO NOTHING;
+        """), {
+            "id": admin_id,
+            "u": username,
+            "p": hashed_pwd,
+            "fn": payload.owner_name.strip(),
+            "tid": tenant.id,
+            "cid": clinic.id,
+            "perms": json.dumps(perms),
+        })
+        await db_session.execute(text("""
+            INSERT INTO public.admin_users
+            (id, username, hashed_password, full_name, role, tenant_id, clinic_id, permissions, is_active, created_at, updated_at)
+            VALUES (:id, :u, :p, :fn, 'CLINIC_ADMIN', :tid, :cid, CAST(:perms AS json), TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ON CONFLICT (username) DO NOTHING;
+        """), {
+            "id": admin_id,
+            "u": username,
+            "p": hashed_pwd,
+            "fn": payload.owner_name.strip(),
+            "tid": tenant.id,
+            "cid": clinic.id,
+            "perms": json.dumps(perms),
+        })
+    else:
+        db_session.add(clinic)
+        db_session.add(AdminUser(
+            id=admin_id,
+            username=username,
+            hashed_password=hashed_pwd,
+            full_name=payload.owner_name.strip(),
+            role="CLINIC_ADMIN",
+            tenant_id=tenant.id,
+            clinic_id=clinic.id,
+            permissions=perms,
+            is_active=True,
+        ))
+
+    await db_session.commit()
+    logger.info(f"Self-serve trial clinic '{tenant.name}' registered (username={username}, schema={schema_name})")
+
+    access_token = create_access_token(data={
+        "sub": username,
+        "role": "CLINIC_ADMIN",
+        "tenant_id": tenant.id,
+        "clinic_id": clinic.id,
+        "schema_name": schema_name,
+    })
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": admin_id,
+            "username": username,
+            "full_name": payload.owner_name.strip(),
+            "role": "CLINIC_ADMIN",
+            "tenant_id": tenant.id,
+            "clinic_id": clinic.id,
+            "schema_name": schema_name,
+            "permissions": perms,
+            "subscription": {
+                "plan": "TRIAL",
+                "status": "ACTIVE",
+                "end_date": end_utc.isoformat(),
+                "days_remaining": 14,
+            },
+        },
+    }
 
 
 if __name__ == "__main__":

@@ -197,6 +197,39 @@ async def check_available_slots(
     return await get_available_slots(date=date, doctor_id=doctor_id, tenant_schema=tenant_schema)
 
 
+async def _send_appointment_whatsapp_update(
+    appt: Appointment,
+    action: str,
+    db_session: AsyncSession,
+    schema_name: str
+) -> None:
+    """
+    Sends a non-blocking WhatsApp notification when an appointment is confirmed, rescheduled, or cancelled.
+    """
+    try:
+        if is_postgres() and schema_name and schema_name != "public":
+            await db_session.execute(text(f'SET search_path TO "{schema_name}", public;'))
+        clinic = (await db_session.execute(select(Clinic).where(Clinic.id == appt.clinic_id))).scalar_one_or_none()
+        phone_id = (clinic.whatsapp_phone_number_id if clinic else None) or None
+        token = (clinic.whatsapp_access_token if clinic else None) or None
+        if not phone_id or not token:
+            return
+        from app.services.whatsapp_service import WhatsAppService
+        wa_svc = WhatsAppService(phone_number_id=phone_id, access_token=token)
+        if not wa_svc._is_configured():
+            return
+        msg = (
+            f"Hello *{appt.patient_name}*,\n\n"
+            f"Your appointment at *{appt.clinic_name}* has been *{action}*.\n"
+            f"• Doctor: {appt.doctor_name}\n"
+            f"• Date: {appt.appointment_date}\n"
+            f"• Time: {appt.time_slot}"
+        )
+        await wa_svc.send_text_message(appt.mobile_number, msg)
+    except Exception as e:
+        logger.debug(f"WhatsApp appointment update skipped: {e}")
+
+
 @router.post("", response_model=AppointmentOut, status_code=status.HTTP_201_CREATED)
 async def create_manual_appointment(
     payload: AppointmentCreate,
@@ -220,12 +253,20 @@ async def create_manual_appointment(
         "status": "CONFIRMED"
     }, tenant_schema=safe_schema)
 
+    if res.get("status") == "SLOT_TAKEN" or not res.get("id"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=res.get("error", "This time slot is already booked for the selected doctor.")
+        )
+
     appt, _ = await find_appointment_and_schema(res["id"], db_session, preferred_schema=safe_schema)
     if not appt:
         if is_postgres():
             await db_session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
         stmt = select(Appointment).where(Appointment.id == res["id"])
         appt = (await db_session.execute(stmt)).scalar_one_or_none()
+    if appt:
+        await _send_appointment_whatsapp_update(appt, "CONFIRMED", db_session, safe_schema)
     return appt
 
 
@@ -280,6 +321,22 @@ async def update_appointment_status(
 
     appt.status = update_data.status
     if update_data.new_date and update_data.new_time_slot:
+        clash = (await db_session.execute(
+            select(Appointment.id).where(
+                and_(
+                    Appointment.doctor_id == appt.doctor_id,
+                    Appointment.appointment_date == update_data.new_date,
+                    Appointment.time_slot == update_data.new_time_slot,
+                    Appointment.status.in_(["CONFIRMED", "COMPLETED", "RESCHEDULED"]),
+                    Appointment.id != appt.id,
+                )
+            )
+        )).scalar_one_or_none()
+        if clash:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"The slot {update_data.new_time_slot} on {update_data.new_date} is already booked."
+            )
         appt.appointment_date = update_data.new_date
         appt.time_slot = update_data.new_time_slot
         appt.appointment_datetime = db.parse_slot_to_utc(update_data.new_date, update_data.new_time_slot)
@@ -293,6 +350,8 @@ async def update_appointment_status(
         await db_session.refresh(appt)
     except Exception:
         pass
+    if update_data.status in ("CANCELLED", "RESCHEDULED"):
+        await _send_appointment_whatsapp_update(appt, update_data.status, db_session, matched_schema)
     return appt
 
 
@@ -342,6 +401,23 @@ async def update_appointment(
         appt.time_slot = payload.time_slot
 
     if date_changed or slot_changed:
+        if appt.status in ("CONFIRMED", "RESCHEDULED"):
+            clash = (await db_session.execute(
+                select(Appointment.id).where(
+                    and_(
+                        Appointment.doctor_id == appt.doctor_id,
+                        Appointment.appointment_date == appt.appointment_date,
+                        Appointment.time_slot == appt.time_slot,
+                        Appointment.status.in_(["CONFIRMED", "COMPLETED", "RESCHEDULED"]),
+                        Appointment.id != appt.id,
+                    )
+                )
+            )).scalar_one_or_none()
+            if clash:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"The slot {appt.time_slot} on {appt.appointment_date} is already booked."
+                )
         appt.appointment_datetime = db.parse_slot_to_utc(appt.appointment_date, appt.time_slot)
         appt.reminder_sent = False
 

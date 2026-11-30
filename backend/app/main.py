@@ -33,30 +33,37 @@ scheduler = AsyncIOScheduler()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 0. Validate production security settings
+    settings.validate_production_settings()
+
     # 1. Startup: Initialize Database Tables
     logger.info("Initializing database schema...")
     await init_db()
 
-    # 2. Seed initial default Tenant, Clinic, Doctor, and Admin
+    # 2. Seed initial default Super Admin if not present
     logger.info("Seeding initial database entities if not present...")
     await db.seed_defaults_if_empty()
 
-    # 3. Start APScheduler for 1-Hour Automated WhatsApp Reminders
-    logger.info(f"Starting APScheduler (interval: {settings.REMINDER_CHECK_INTERVAL_SECONDS}s)...")
-    scheduler.add_job(
-        check_and_send_1hr_reminders,
-        "interval",
-        seconds=settings.REMINDER_CHECK_INTERVAL_SECONDS,
-        id="check_1hr_reminders",
-        replace_existing=True
-    )
-    scheduler.start()
+    # 3. Start APScheduler for 1-Hour Automated WhatsApp Reminders (single-worker guard via ENABLE_SCHEDULER)
+    if settings.ENABLE_SCHEDULER:
+        logger.info(f"Starting APScheduler (interval: {settings.REMINDER_CHECK_INTERVAL_SECONDS}s)...")
+        scheduler.add_job(
+            check_and_send_1hr_reminders,
+            "interval",
+            seconds=settings.REMINDER_CHECK_INTERVAL_SECONDS,
+            id="check_1hr_reminders",
+            replace_existing=True
+        )
+        scheduler.start()
+    else:
+        logger.info("APScheduler disabled via ENABLE_SCHEDULER=false.")
 
     yield
 
     # 4. Shutdown: Stop Scheduler
-    logger.info("Shutting down APScheduler...")
-    scheduler.shutdown(wait=False)
+    if settings.ENABLE_SCHEDULER and scheduler.running:
+        logger.info("Shutting down APScheduler...")
+        scheduler.shutdown(wait=False)
 
 
 app = FastAPI(
@@ -159,19 +166,21 @@ async def health_check():
     db_health = await check_db_health()
     return {
         "status": "HEALTHY" if db_health.get("status") == "UP" else "DEGRADED",
-        "service": "Siddhi Patient-Doctor Assistant",
+        "service": "DPS Software Solutions - Clinic Management API",
         "environment": settings.ENV,
         "gemini_model": settings.GEMINI_MODEL,
         "database": db_health
     }
 
 
-# Mount Frontend Production Assets if available
+# Mount Frontend Production Assets if available (Vite outputs to frontend/build by default)
 import os
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
-frontend_dist_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "dist"))
+_frontend_build_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "build"))
+_frontend_dist_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "dist"))
+frontend_dist_path = _frontend_build_dir if os.path.exists(_frontend_build_dir) else _frontend_dist_dir
 
 if os.path.exists(frontend_dist_path):
     app.mount("/assets", StaticFiles(directory=os.path.join(frontend_dist_path, "assets")), name="assets")

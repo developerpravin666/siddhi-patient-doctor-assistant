@@ -210,3 +210,41 @@ class WebhookEvent(Base):
     raw_payload: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
     headers: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+
+class SubscriptionInvoice(Base):
+    """
+    Stores subscription billing invoices & payment references in the public schema.
+    """
+    __tablename__ = "subscription_invoices"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    clinic_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    invoice_number: Mapped[str] = mapped_column(String(40), unique=True, nullable=False, index=True)
+    plan: Mapped[str] = mapped_column(String(30), nullable=False)
+    amount: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str] = mapped_column(String(10), default="INR")
+    status: Mapped[str] = mapped_column(String(20), default="PAID")  # PAID, PENDING, FAILED
+    payment_method: Mapped[str] = mapped_column(String(30), default="ONLINE")
+    payment_reference: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+
+class AuditLog(Base):
+    """
+    Tracks administrative and clinical security events in the public schema.
+    """
+    __tablename__ = "audit_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    actor_username: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    actor_role: Mapped[str] = mapped_column(String(30), nullable=False)
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    action: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    entity_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    entity_id: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
+    details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)

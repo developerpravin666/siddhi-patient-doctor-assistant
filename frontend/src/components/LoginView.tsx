@@ -171,9 +171,17 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
           </button>
         </form>
 
-        <div className="text-center text-[11px] text-slate-400 flex items-center justify-center gap-1 pt-1 border-t border-slate-100">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-          <span>Powered by DPS Software Solutions</span>
+        <div className="text-center space-y-2 pt-1 border-t border-slate-100">
+          <p className="text-xs text-slate-500">
+            New clinic?{' '}
+            <Link to="/signup" className="font-semibold text-indigo-600 hover:underline">
+              Start 14-day free trial
+            </Link>
+          </p>
+          <div className="text-[11px] text-slate-400 flex items-center justify-center gap-1">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+            <span>Powered by DPS Software Solutions</span>
+          </div>
         </div>
       </div>
     </div>

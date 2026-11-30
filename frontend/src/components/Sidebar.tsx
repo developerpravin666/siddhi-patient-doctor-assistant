@@ -12,7 +12,8 @@ import {
   CreditCard,
   UserCog, 
   Stethoscope, 
-  Radio
+  Radio,
+  ShieldCheck
 } from 'lucide-react';
 import { UserRole, AdminUser } from '../types';
 
@@ -100,6 +101,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               icon: Radio,
               badge: 'Live',
               badgeColor: 'bg-emerald-900/60 text-emerald-300 border-emerald-700/60',
+              isVisible: true,
+            },
+            {
+              id: 'audit-logs',
+              path: '/audit-logs',
+              label: 'Audit Logs',
+              icon: ShieldCheck,
               isVisible: true,
             },
           ],
@@ -223,6 +231,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               path: '/users',
               label: 'Team & Users',
               icon: UserCog,
+              isVisible: true,
+            },
+            {
+              id: 'billing',
+              path: '/billing',
+              label: 'Subscription & Billing',
+              icon: CreditCard,
               isVisible: true,
             },
             {

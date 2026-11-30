@@ -12,7 +12,8 @@ import {
   RefreshCw, 
   AlertCircle,
   CalendarDays,
-  Pause
+  Pause,
+  Download
 } from 'lucide-react';
 import { useOutletContext, useNavigate } from 'react-router-dom';
 import { Appointment, Doctor, UserRole, AdminUser, AppContextType } from '../types';
@@ -20,6 +21,7 @@ import { getAppointments, getDoctors, updateAppointmentStatus } from '../api/cli
 import { DataTable, ColumnDef } from '../components/DataTable';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { useConfirm } from '../context/ConfirmationContext';
+import { exportToCsv } from '../utils/csvExport';
 
 interface AppointmentsProps {
   appointments?: Appointment[];
@@ -684,6 +686,33 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
                 </>
               )}
             </div>
+
+            {/* Export CSV Button */}
+            <button
+              type="button"
+              onClick={() =>
+                exportToCsv(
+                  `appointments-${fromDate || 'all'}.csv`,
+                  ['Date', 'Time Slot', 'Patient Name', 'Mobile', 'Doctor', 'Clinic', 'Status', 'Notes'],
+                  appointments.map((a) => [
+                    a.appointment_date,
+                    a.time_slot,
+                    a.patient_name,
+                    a.mobile_number,
+                    a.doctor_name,
+                    a.clinic_name,
+                    a.status,
+                    a.notes || '',
+                  ])
+                )
+              }
+              disabled={appointments.length === 0}
+              className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition disabled:opacity-40 inline-flex items-center gap-1.5 text-xs font-semibold"
+              title="Export visible appointments to CSV"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Export</span>
+            </button>
 
             {/* Manual Refresh Button */}
             <button

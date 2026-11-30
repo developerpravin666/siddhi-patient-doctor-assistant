@@ -6,6 +6,7 @@ import { LoginView } from './components/LoginView';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { ChangePasswordPage } from './pages/ChangePasswordPage';
+import { ClinicSignupPage } from './pages/ClinicSignupPage';
 import { Dashboard } from './pages/Dashboard';
 import { Appointments } from './pages/Appointments';
 import { WhatsAppSimulator } from './pages/WhatsAppSimulator';
@@ -15,6 +16,8 @@ import { WhatsAppConfigPage } from './pages/WhatsAppConfig';
 import { SettingsPage } from './pages/Settings';
 import { TenantsManagement } from './pages/TenantsManagement';
 import { SubscriptionsManagement } from './pages/SubscriptionsManagement';
+import { BillingPage } from './pages/BillingPage';
+import { AuditLogsPage } from './pages/AuditLogsPage';
 import { UsersManagement } from './pages/UsersManagement';
 import { UserForm } from './pages/UserForm';
 import { AppointmentForm } from './pages/AppointmentForm';
@@ -56,6 +59,7 @@ export const App: React.FC = () => {
         <Routes>
         {/* Public Authentication Routes */}
         <Route path="/login" element={<LoginView />} />
+        <Route path="/signup" element={<ClinicSignupPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
 
@@ -96,6 +100,24 @@ export const App: React.FC = () => {
             element={
               <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
                 <SubscriptionsManagement />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="billing"
+            element={
+              <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
+                <BillingPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="audit-logs"
+            element={
+              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                <AuditLogsPage />
               </ProtectedRoute>
             }
           />

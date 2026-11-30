@@ -48,7 +48,7 @@ class DatabaseService:
                 if not existing_sa:
                     sa_user = AdminUser(
                         username="superadmin",
-                        hashed_password=get_password_hash("superadmin123"),
+                        hashed_password=get_password_hash(settings.SUPERADMIN_INITIAL_PASSWORD),
                         full_name="Super Admin (Product Owner)",
                         role="SUPER_ADMIN",
                         tenant_id=None,

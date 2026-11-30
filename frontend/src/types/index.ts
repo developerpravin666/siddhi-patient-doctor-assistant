@@ -49,6 +49,50 @@ export interface ClinicSubscription {
   updated_at: string;
 }
 
+export interface SubscriptionInvoice {
+  id: string;
+  tenant_id: string;
+  clinic_name: string;
+  invoice_number: string;
+  plan: string;
+  amount: number;
+  currency: string;
+  status: string;
+  payment_method: string;
+  payment_reference?: string | null;
+  period_start: string;
+  period_end: string;
+  created_at: string;
+}
+
+export interface BillingSummary {
+  tenant_id: string;
+  clinic_name: string;
+  subscription_plan: string;
+  subscription_status: string;
+  subscription_start_date?: string | null;
+  subscription_end_date?: string | null;
+  days_remaining?: number | null;
+  max_doctors: number;
+  max_staff: number;
+  active_doctors_count: number;
+  active_staff_count: number;
+  monthly_price: number;
+  invoices: SubscriptionInvoice[];
+}
+
+export interface AuditLog {
+  id: string;
+  actor_username: string;
+  actor_role: string;
+  tenant_id?: string | null;
+  action: string;
+  entity_type: string;
+  entity_id?: string | null;
+  details?: string | null;
+  created_at: string;
+}
+
 export interface Tenant {
   id: string;
   name: string;

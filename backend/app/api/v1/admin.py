@@ -8,13 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import get_db, sanitize_schema_name, provision_tenant_schema, is_postgres
 from app.core.security import get_password_hash
-from app.models.domain import Tenant, Clinic, Doctor, Patient, Appointment, AdminUser, Specialization, WebhookEvent, get_default_permissions
+from app.models.domain import Tenant, Clinic, Doctor, Patient, Appointment, AdminUser, Specialization, WebhookEvent, SubscriptionInvoice, AuditLog, get_default_permissions
 from app.models.schemas import (
     DoctorOut, DoctorCreate, DoctorUpdate, DoctorStatusUpdate,
     ClinicOut, ClinicCreate, ClinicUpdate,
     PatientOut, PatientCreate, PatientUpdate, PatientStatusUpdate,
     TenantOut, TenantCreate, TenantUpdate,
     SubscriptionOut, SubscriptionUpdate, SubscriptionRenewRequest,
+    SubscriptionInvoiceOut, BillingUpgradeRequest, BillingSummaryOut, AuditLogOut,
     AdminUserOut, AdminUserCreate, AdminUserUpdate,
     SpecializationOut, SpecializationCreate, SpecializationUpdate, SpecializationStatusUpdate,
     WhatsAppConfigOut, WhatsAppConfigUpdate, WhatsAppTestRequest,
@@ -32,6 +33,33 @@ PLAN_DEFAULTS: Dict[str, Dict[str, Any]] = {
     "PRO": {"days": 30, "max_doctors": 20, "max_staff": 50, "monthly_price": 2499},
     "ENTERPRISE": {"days": 30, "max_doctors": 100, "max_staff": 250, "monthly_price": 5999},
 }
+
+
+async def _record_audit_log(
+    actor: AdminUser,
+    action: str,
+    entity_type: str,
+    entity_id: Optional[str] = None,
+    details: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+) -> None:
+    try:
+        from app.core.database import AsyncSessionLocal
+        async with AsyncSessionLocal() as a_sess:
+            if is_postgres():
+                await a_sess.execute(text("SET search_path TO public;"))
+            a_sess.add(AuditLog(
+                actor_username=actor.username,
+                actor_role=actor.role,
+                tenant_id=tenant_id if tenant_id is not None else actor.tenant_id,
+                action=action,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                details=details,
+            ))
+            await a_sess.commit()
+    except Exception as e:
+        logger.debug(f"Audit log skipped: {e}")
 
 
 @router.get("/stats")
@@ -447,8 +475,193 @@ async def renew_subscription(
 
     await db_session.commit()
     await db_session.refresh(tenant)
+    await _record_audit_log(
+        current_user,
+        "SUBSCRIPTION_RENEWED",
+        "tenant",
+        tenant.id,
+        f"Renewed +{payload.days}d ({tenant.subscription_plan}) until {tenant.subscription_end_date.date()}",
+        tenant_id=tenant.id,
+    )
     logger.info(f"Subscription renewed +{payload.days}d for clinic '{tenant.name}' until {tenant.subscription_end_date.date()} by '{current_user.username}'")
     return tenant
+
+
+# -----------------------------------------------------------------------------
+# Clinic Self-Service Billing & Invoices (CLINIC_ADMIN)
+# -----------------------------------------------------------------------------
+@router.get("/billing/me", response_model=BillingSummaryOut)
+async def get_my_billing(
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    tenant = None
+    if current_user.tenant_id:
+        tenant = (await db_session.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))).scalar_one_or_none()
+    if not tenant and current_user.role == "SUPER_ADMIN":
+        tenant = (await db_session.execute(select(Tenant).order_by(Tenant.created_at.asc()).limit(1))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="No clinic subscription found for this account.")
+
+    now_utc = datetime.now(timezone.utc)
+    days_remaining: Optional[int] = None
+    sub_status = (tenant.subscription_status or "ACTIVE").upper()
+    if tenant.subscription_end_date:
+        end_aware = tenant.subscription_end_date if tenant.subscription_end_date.tzinfo else tenant.subscription_end_date.replace(tzinfo=timezone.utc)
+        days_remaining = (end_aware - now_utc).days
+        if end_aware < now_utc and sub_status == "ACTIVE":
+            sub_status = "EXPIRED"
+
+    staff_count = await db_session.scalar(
+        select(func.count(AdminUser.id)).where(and_(AdminUser.tenant_id == tenant.id, AdminUser.is_active == True))
+    ) or 0
+
+    doctors_count = 0
+    try:
+        safe_sch = sanitize_schema_name(tenant.schema_name)
+        if is_postgres():
+            await db_session.execute(text(f'SET search_path TO "{safe_sch}", public;'))
+        doctors_count = await db_session.scalar(select(func.count(Doctor.id)).where(Doctor.is_active == True)) or 0
+    except Exception:
+        doctors_count = 0
+
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    invoices = (await db_session.execute(
+        select(SubscriptionInvoice)
+        .where(SubscriptionInvoice.tenant_id == tenant.id)
+        .order_by(SubscriptionInvoice.created_at.desc())
+        .limit(50)
+    )).scalars().all()
+
+    return {
+        "tenant_id": tenant.id,
+        "clinic_name": tenant.name,
+        "subscription_plan": (tenant.subscription_plan or "TRIAL").upper(),
+        "subscription_status": sub_status,
+        "subscription_start_date": tenant.subscription_start_date,
+        "subscription_end_date": tenant.subscription_end_date,
+        "days_remaining": days_remaining,
+        "max_doctors": tenant.max_doctors or 5,
+        "max_staff": tenant.max_staff or 10,
+        "active_doctors_count": doctors_count,
+        "active_staff_count": staff_count,
+        "monthly_price": tenant.monthly_price or 0,
+        "invoices": invoices,
+    }
+
+
+@router.post("/billing/upgrade", response_model=SubscriptionInvoiceOut, status_code=status.HTTP_201_CREATED)
+async def upgrade_my_subscription(
+    payload: BillingUpgradeRequest,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"]))
+):
+    import uuid
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    tenant = None
+    if current_user.tenant_id:
+        tenant = (await db_session.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Clinic tenant not found")
+
+    plan_key = payload.subscription_plan.strip().upper()
+    if plan_key not in ("BASIC", "PRO", "ENTERPRISE"):
+        raise HTTPException(status_code=400, detail="Invalid plan. Choose BASIC, PRO, or ENTERPRISE.")
+
+    cfg = PLAN_DEFAULTS[plan_key]
+    now_utc = datetime.now(timezone.utc)
+    base_dt = now_utc
+    if tenant.subscription_end_date:
+        existing_end = tenant.subscription_end_date if tenant.subscription_end_date.tzinfo else tenant.subscription_end_date.replace(tzinfo=timezone.utc)
+        if existing_end > now_utc:
+            base_dt = existing_end
+
+    period_end = base_dt + timedelta(days=30 * payload.months)
+    total_amount = cfg["monthly_price"] * payload.months
+
+    tenant.subscription_plan = plan_key
+    tenant.subscription_status = "ACTIVE"
+    tenant.status = "ACTIVE"
+    tenant.is_active = True
+    if not tenant.subscription_start_date:
+        tenant.subscription_start_date = now_utc
+    tenant.subscription_end_date = period_end
+    tenant.max_doctors = cfg["max_doctors"]
+    tenant.max_staff = cfg["max_staff"]
+    tenant.monthly_price = cfg["monthly_price"]
+
+    inv_num = f"INV-{now_utc.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+    invoice = SubscriptionInvoice(
+        tenant_id=tenant.id,
+        clinic_name=tenant.name,
+        invoice_number=inv_num,
+        plan=plan_key,
+        amount=total_amount,
+        currency="INR",
+        status="PAID",
+        payment_method=payload.payment_method,
+        payment_reference=payload.payment_reference or f"TXN-{uuid.uuid4().hex[:8].upper()}",
+        period_start=base_dt,
+        period_end=period_end,
+    )
+    db_session.add(invoice)
+    await db_session.commit()
+    await db_session.refresh(invoice)
+
+    await _record_audit_log(
+        current_user,
+        "BILLING_PLAN_UPGRADED",
+        "subscription_invoice",
+        invoice.id,
+        f"Upgraded to {plan_key} for {payload.months} month(s), amount INR {total_amount} ({inv_num})",
+        tenant_id=tenant.id,
+    )
+    return invoice
+
+
+# -----------------------------------------------------------------------------
+# Audit Logs (SUPER_ADMIN only)
+# -----------------------------------------------------------------------------
+@router.get("/audit-logs", response_model=List[AuditLogOut])
+async def list_audit_logs(
+    response: Response,
+    search: Optional[str] = Query(None),
+    action: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    stmt = select(AuditLog)
+    conditions = []
+    if search and search.strip():
+        q = f"%{search.strip()}%"
+        conditions.append(or_(
+            AuditLog.actor_username.ilike(q),
+            AuditLog.action.ilike(q),
+            AuditLog.entity_type.ilike(q),
+            AuditLog.details.ilike(q),
+        ))
+    if action and action != "ALL":
+        conditions.append(AuditLog.action == action.strip().upper())
+
+    if conditions:
+        stmt = stmt.where(and_(*conditions))
+
+    total_count = await db_session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    response.headers["X-Total-Count"] = str(total_count)
+
+    stmt = stmt.order_by(desc(AuditLog.created_at)).offset((page - 1) * page_size).limit(page_size)
+    return (await db_session.execute(stmt)).scalars().all()
 
 
 # -----------------------------------------------------------------------------
