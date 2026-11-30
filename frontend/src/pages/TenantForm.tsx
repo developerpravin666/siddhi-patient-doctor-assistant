@@ -49,10 +49,6 @@ const tenantCreateSchema = z.object({
     .max(100, 'Email cannot exceed 100 characters')
     .optional()
     .or(z.literal('')),
-  admin_username: z.string().trim()
-    .min(3, 'Admin username must be at least 3 characters')
-    .max(50, 'Admin username cannot exceed 50 characters')
-    .regex(/^[a-zA-Z0-9_-]+$/, 'Username can only contain letters, numbers, hyphens, and underscores'),
   admin_password: z.string().trim()
     .min(6, 'Admin password must be at least 6 characters'),
   status: z.enum(['ACTIVE', 'SUSPENDED']).default('ACTIVE'),
@@ -92,7 +88,6 @@ export const TenantForm: React.FC = () => {
   const [ownerName, setOwnerName] = useState('');
   const [ownerPhone, setOwnerPhone] = useState('');
   const [ownerEmail, setOwnerEmail] = useState('');
-  const [adminUsername, setAdminUsername] = useState('');
   const [adminPassword, setAdminPassword] = useState('clinic123');
   const [status, setStatus] = useState<'ACTIVE' | 'SUSPENDED'>('ACTIVE');
 
@@ -151,10 +146,6 @@ export const TenantForm: React.FC = () => {
 
       const generatedSchema = slug ? `clinic_${slug}` : '';
       setSchemaName(generatedSchema);
-
-      if (!adminUsername || adminUsername.endsWith('_admin')) {
-        setAdminUsername(slug ? `${slug.slice(0, 15)}_admin` : '');
-      }
     }
   };
 
@@ -175,7 +166,6 @@ export const TenantForm: React.FC = () => {
       owner_name: ownerName.trim() || undefined,
       owner_phone: ownerPhone.trim() || undefined,
       owner_email: ownerEmail.trim() || undefined,
-      admin_username: adminUsername.trim(),
       admin_password: adminPassword.trim(),
       status,
     };
@@ -214,16 +204,19 @@ export const TenantForm: React.FC = () => {
           owner_name: formData.owner_name,
           owner_phone: formData.owner_phone,
           owner_email: formData.owner_email,
-          admin_username: formData.admin_username,
           admin_password: formData.admin_password,
           status: formData.status,
         });
+
+        const derivedUsername = formData.owner_email && formData.owner_email.includes('@')
+          ? formData.owner_email.split('@')[0].toLowerCase()
+          : `${created.schema_name.replace(/^clinic_/, '')}_admin`;
 
         // Reveal provisioned credentials card
         setOnboardedResult({
           name: created.name,
           schema: created.schema_name,
-          username: formData.admin_username,
+          username: derivedUsername,
           password: formData.admin_password,
         });
       }
@@ -363,7 +356,6 @@ export const TenantForm: React.FC = () => {
                 setOwnerName('');
                 setOwnerPhone('');
                 setOwnerEmail('');
-                setAdminUsername('');
                 setAdminPassword('clinic123');
               }}
               className="ui-btn-secondary"
@@ -563,27 +555,7 @@ export const TenantForm: React.FC = () => {
                 <span className="text-[11px] text-slate-400">Receives full CLINIC_ADMIN rights</span>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label className="ui-label">
-                    Admin Username <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={adminUsername}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setAdminUsername(val);
-                      setFieldErrors((prev) => clearOrValidateField(tenantCreateSchema, 'admin_username', val.trim(), prev));
-                    }}
-                    placeholder="Enter admin username"
-                    className={`ui-input font-mono ${fieldErrors.admin_username ? 'border-rose-400 bg-rose-50' : ''}`}
-                  />
-                  {fieldErrors.admin_username && (
-                    <p className="text-[11px] text-rose-600 font-medium mt-1">{fieldErrors.admin_username}</p>
-                  )}
-                </div>
-
+              <div className="grid grid-cols-1 gap-3">
                 <div>
                   <label className="ui-label">
                     Admin Password <span className="text-rose-500">*</span>

@@ -82,14 +82,12 @@ class Tenant(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
-    clinics: Mapped[List["Clinic"]] = relationship("Clinic", back_populates="tenant", cascade="all, delete-orphan")
-
 
 class Clinic(Base):
     __tablename__ = "clinics"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
-    tenant_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("tenants.id"), nullable=True, default=None)
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, default=None, index=True)
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     address: Mapped[str] = mapped_column(String(255), nullable=False)
     phone: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
@@ -103,7 +101,6 @@ class Clinic(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
-    tenant: Mapped["Tenant"] = relationship("Tenant", back_populates="clinics")
     doctors: Mapped[List["Doctor"]] = relationship("Doctor", back_populates="clinic", cascade="all, delete-orphan")
     appointments: Mapped[List["Appointment"]] = relationship("Appointment", back_populates="clinic")
 

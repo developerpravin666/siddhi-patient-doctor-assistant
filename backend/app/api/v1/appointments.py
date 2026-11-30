@@ -18,17 +18,19 @@ logger = logging.getLogger("appointments_api")
 async def find_appointment_and_schema(
     appointment_id: str,
     db_session: AsyncSession,
-    preferred_schema: Optional[str] = None
+    preferred_schema: Optional[str] = None,
+    allow_all_schemas: bool = False
 ) -> Tuple[Optional[Appointment], str]:
     """
-    Locates an appointment by ID across tenant schemas safely using PostgreSQL savepoints.
+    Locates an appointment by ID within the preferred tenant schema (or across all active
+    tenant schemas when allow_all_schemas=True for Super Admin) using PostgreSQL savepoints.
     Leaves search_path set to the schema where the appointment was found.
     """
     schemas_to_try: List[str] = []
     if preferred_schema and preferred_schema != "public":
         schemas_to_try.append(sanitize_schema_name(preferred_schema))
 
-    if is_postgres():
+    if allow_all_schemas and is_postgres():
         try:
             t_res = await db_session.execute(text("SELECT schema_name FROM public.tenants WHERE status='ACTIVE' ORDER BY created_at ASC;"))
             for (s_name,) in t_res.fetchall():
@@ -184,16 +186,14 @@ async def list_appointments(
 async def check_available_slots(
     date: str = Query(..., description="Target date YYYY-MM-DD"),
     doctor_id: Optional[str] = None,
-    current_user: Optional[AdminUser] = Depends(get_optional_admin),
+    current_user: AdminUser = Depends(get_current_admin),
     db_session: AsyncSession = Depends(get_db)
 ):
     """
     Returns dynamically computed available slots for the given date,
     filtering out slots that have already been booked.
     """
-    tenant_schema = "public"
-    if current_user:
-        tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
     return await get_available_slots(date=date, doctor_id=doctor_id, tenant_schema=tenant_schema)
 
 
@@ -236,7 +236,12 @@ async def get_appointment(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    appt, _ = await find_appointment_and_schema(appointment_id, db_session, preferred_schema=tenant_schema)
+    appt, _ = await find_appointment_and_schema(
+        appointment_id,
+        db_session,
+        preferred_schema=tenant_schema,
+        allow_all_schemas=(current_user.role == "SUPER_ADMIN")
+    )
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found")
     return appt
@@ -261,7 +266,12 @@ async def update_appointment_status(
             )
 
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    appt, matched_schema = await find_appointment_and_schema(appointment_id, db_session, preferred_schema=tenant_schema)
+    appt, matched_schema = await find_appointment_and_schema(
+        appointment_id,
+        db_session,
+        preferred_schema=tenant_schema,
+        allow_all_schemas=(current_user.role == "SUPER_ADMIN")
+    )
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found")
 
@@ -294,7 +304,12 @@ async def update_appointment(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    appt, matched_schema = await find_appointment_and_schema(appointment_id, db_session, preferred_schema=tenant_schema)
+    appt, matched_schema = await find_appointment_and_schema(
+        appointment_id,
+        db_session,
+        preferred_schema=tenant_schema,
+        allow_all_schemas=(current_user.role == "SUPER_ADMIN")
+    )
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found")
 

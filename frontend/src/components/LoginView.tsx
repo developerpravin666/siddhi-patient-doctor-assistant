@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate, useLocation, Link } from 'react-router-dom';
+import { useNavigate, useLocation, useSearchParams, Link } from 'react-router-dom';
 import { Stethoscope, ShieldCheck, User, Lock, AlertCircle, ArrowRight, Eye, EyeOff } from 'lucide-react';
 import { z } from 'zod';
 import { loginApi, getStoredUser } from '../api/client';
@@ -18,11 +18,12 @@ interface LoginViewProps {
 export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState('');
+  const [errorMessage, setErrorMessage] = useState(() => searchParams.get('sub_error') || '');
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
   React.useEffect(() => {

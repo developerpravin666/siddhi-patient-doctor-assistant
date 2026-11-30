@@ -80,7 +80,6 @@ class TenantCreate(BaseModel):
     owner_name: Optional[str] = Field(None, description="Doctor / Owner Full Name")
     owner_phone: Optional[str] = None
     owner_email: Optional[str] = None
-    admin_username: Optional[str] = Field(None, description="Initial Clinic Admin username for Doctor/Owner")
     admin_password: Optional[str] = Field(None, description="Initial Clinic Admin password")
     status: str = "ACTIVE"
     subscription_plan: str = "TRIAL"
@@ -102,7 +101,6 @@ class TenantOut(BaseModel):
     owner_name: Optional[str] = None
     owner_phone: Optional[str] = None
     owner_email: Optional[str] = None
-    admin_username: Optional[str] = None
     status: str
     subscription_plan: str = "TRIAL"
     subscription_status: str = "ACTIVE"

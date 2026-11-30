@@ -1,19 +1,44 @@
 import React, { useState, useEffect } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { 
-  Building2, 
-  MapPin, 
-  User, 
-  Lock, 
-  Save, 
-  CheckCircle2, 
+import {
+  Building2,
+  MapPin,
+  User,
+  Lock,
+  Save,
+  CheckCircle2,
   AlertCircle,
   ShieldCheck,
-  BellRing
 } from 'lucide-react';
+import { z } from 'zod';
 import { Clinic, AppContextType } from '../types';
 import { getClinics, updateClinic, updateMyProfileApi, getStoredUser } from '../api/client';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { clearOrValidateField } from '../utils/validation';
+
+const clinicProfileSchema = z.object({
+  name: z.string().trim().min(2, 'Clinic name must be at least 2 characters').max(150),
+  phone: z.string().trim().max(30).optional().or(z.literal('')),
+  address: z.string().trim().min(3, 'Clinic address is required').max(255),
+  timezone: z.string().trim().min(1, 'Timezone is required'),
+  consultation_hours: z.string().trim().max(255).optional().or(z.literal('')),
+});
+
+const accountProfileFieldSchema = z.object({
+  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters').max(100),
+  newPassword: z.string().optional().or(z.literal('')),
+  confirmPassword: z.string().optional().or(z.literal('')),
+});
+
+const accountProfileSchema = accountProfileFieldSchema
+  .refine((d) => !d.newPassword || d.newPassword.length >= 6, {
+    message: 'New password must be at least 6 characters',
+    path: ['newPassword'],
+  })
+  .refine((d) => !d.newPassword || d.newPassword === d.confirmPassword, {
+    message: 'Passwords do not match',
+    path: ['confirmPassword'],
+  });
 
 interface SettingsProps {
   clinic?: Clinic;
@@ -32,14 +57,15 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
   const [timezone, setTimezone] = useState('Asia/Kolkata');
   const [consultationHours, setConsultationHours] = useState('');
   const [isSavingClinic, setIsSavingClinic] = useState(false);
+  const [clinicErrors, setClinicErrors] = useState<Record<string, string>>({});
 
   // User Profile Form state
   const [fullName, setFullName] = useState(currentUser?.full_name || '');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [profileErrors, setProfileErrors] = useState<Record<string, string>>({});
 
-  // Alerts
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
   const showToast = (message: string, type: 'success' | 'error') => {
@@ -47,7 +73,6 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
     setTimeout(() => setToast(null), 4000);
   };
 
-  // Load clinic data
   useEffect(() => {
     getClinics()
       .then((data) => {
@@ -75,13 +100,23 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
   const handleSaveClinic = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!clinicData) return;
+    setClinicErrors({});
 
-    if (!clinicName.trim()) {
-      showToast('Clinic Name is required', 'error');
-      return;
-    }
-    if (!clinicAddress.trim()) {
-      showToast('Clinic Physical Address is required', 'error');
+    const validation = clinicProfileSchema.safeParse({
+      name: clinicName,
+      phone: clinicPhone,
+      address: clinicAddress,
+      timezone,
+      consultation_hours: consultationHours,
+    });
+
+    if (!validation.success) {
+      const errs: Record<string, string> = {};
+      validation.error.issues.forEach((issue) => {
+        const key = issue.path[0] ? String(issue.path[0]) : '_global';
+        if (!errs[key]) errs[key] = issue.message;
+      });
+      setClinicErrors(errs);
       return;
     }
 
@@ -95,7 +130,7 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
         consultation_hours: consultationHours.trim() || undefined,
       });
       setClinicData(updated);
-      showToast('Clinic profile updated successfully!', 'success');
+      showToast('Clinic profile updated successfully.', 'success');
     } catch (err: any) {
       showToast(err.response?.data?.detail || 'Failed to update clinic profile', 'error');
     } finally {
@@ -105,19 +140,21 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    setProfileErrors({});
 
-    if (!fullName.trim()) {
-      showToast('Full Name cannot be empty', 'error');
-      return;
-    }
+    const validation = accountProfileSchema.safeParse({
+      fullName,
+      newPassword,
+      confirmPassword,
+    });
 
-    if (newPassword && newPassword.length < 6) {
-      showToast('New password must be at least 6 characters', 'error');
-      return;
-    }
-
-    if (newPassword && newPassword !== confirmPassword) {
-      showToast('Password confirmation does not match', 'error');
+    if (!validation.success) {
+      const errs: Record<string, string> = {};
+      validation.error.issues.forEach((issue) => {
+        const key = issue.path[0] ? String(issue.path[0]) : '_global';
+        if (!errs[key]) errs[key] = issue.message;
+      });
+      setProfileErrors(errs);
       return;
     }
 
@@ -130,7 +167,7 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
       setCurrentUser(updatedUser);
       setNewPassword('');
       setConfirmPassword('');
-      showToast('Your profile has been updated successfully!', 'success');
+      showToast('Profile updated successfully.', 'success');
     } catch (err: any) {
       showToast(err.response?.data?.detail || 'Failed to update account profile', 'error');
     } finally {
@@ -139,11 +176,10 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
   };
 
   return (
-    <div className="space-y-6 max-w-4xl">
-      {/* Toast Alert */}
+    <div className="w-full space-y-3.5">
       {toast && (
         <div
-          className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between transition shadow-sm ${
+          className={`p-3 rounded-lg border text-xs font-semibold flex items-center justify-between ${
             toast.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
               : 'bg-rose-50 border-rose-200 text-rose-800'
@@ -151,9 +187,9 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
         >
           <div className="flex items-center gap-2">
             {toast.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             ) : (
-              <AlertCircle className="w-4 h-4 text-rose-600" />
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
             )}
             <span>{toast.message}</span>
           </div>
@@ -163,69 +199,70 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
         </div>
       )}
 
-      <div>
-        <h2 className="text-xl font-bold text-slate-900">Clinic Profile & Practice Settings</h2>
-        <p className="text-xs text-slate-500">
-          Manage clinic facility metadata, doctor consultation timings, and update your administrator account details.
-        </p>
+      <div className="flex items-center justify-between gap-3 pb-2.5 border-b border-slate-200">
+        <div>
+          <h1 className="text-lg font-bold text-slate-900">Settings</h1>
+          <p className="text-[11px] text-slate-500">Manage clinic facility details and your account profile</p>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab('clinic')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+              activeTab === 'clinic'
+                ? 'bg-indigo-600 text-white'
+                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            <span>Clinic Profile</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('profile')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+              activeTab === 'profile'
+                ? 'bg-indigo-600 text-white'
+                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+            }`}
+          >
+            <User className="w-3.5 h-3.5" />
+            <span>My Account</span>
+          </button>
+        </div>
       </div>
 
-      {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
-        <button
-          onClick={() => setActiveTab('clinic')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-            activeTab === 'clinic'
-              ? 'bg-indigo-600 text-white shadow-xs'
-              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <Building2 className="w-4 h-4" />
-          Clinic Facility Profile
-        </button>
-
-        <button
-          onClick={() => setActiveTab('profile')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-            activeTab === 'profile'
-              ? 'bg-indigo-600 text-white shadow-xs'
-              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <User className="w-4 h-4" />
-          Admin Account & Password
-        </button>
-      </div>
-
-      {/* Tab 1: Clinic Profile Form */}
       {activeTab === 'clinic' && (
-        <form onSubmit={handleSaveClinic} className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-sm space-y-5">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-indigo-600" /> Clinic Practice Metadata
-            </h3>
-            <span className="text-[11px] text-slate-400">Available to patients on WhatsApp & Appointment slips</span>
+        <form onSubmit={handleSaveClinic} noValidate className="ui-card space-y-3.5">
+          <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+            <MapPin className="w-4 h-4 text-indigo-600" />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">Clinic Details</h3>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
-              <label className="block text-slate-700 font-semibold mb-1">
+              <label className="ui-label">
                 Clinic Name <span className="text-rose-500">*</span>
               </label>
               <input
                 type="text"
-                required
                 value={clinicName}
-                onChange={(e) => setClinicName(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setClinicName(val);
+                  setClinicErrors((prev) => clearOrValidateField(clinicProfileSchema, 'name', val, prev));
+                }}
                 placeholder="Enter clinic name"
-                className="ui-input"
+                className={`ui-input ${clinicErrors.name ? 'border-rose-400 bg-rose-50' : ''}`}
               />
+              {clinicErrors.name && (
+                <p className="text-[11px] text-rose-600 mt-1 font-medium">{clinicErrors.name}</p>
+              )}
             </div>
 
             <div>
-              <label className="block text-slate-700 font-semibold mb-1">
-                Contact Phone
-              </label>
+              <label className="ui-label">Contact Phone</label>
               <input
                 type="text"
                 value={clinicPhone}
@@ -236,28 +273,32 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
             </div>
 
             <div className="md:col-span-2">
-              <label className="block text-slate-700 font-semibold mb-1">
-                Clinic Physical Address <span className="text-rose-500">*</span>
+              <label className="ui-label">
+                Physical Address <span className="text-rose-500">*</span>
               </label>
               <textarea
-                required
                 rows={2}
                 value={clinicAddress}
-                onChange={(e) => setClinicAddress(e.target.value)}
-                placeholder="Suite number, building, street, landmark, city"
-                className="ui-textarea"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setClinicAddress(val);
+                  setClinicErrors((prev) => clearOrValidateField(clinicProfileSchema, 'address', val, prev));
+                }}
+                placeholder="Enter clinic address"
+                className={`ui-textarea ${clinicErrors.address ? 'border-rose-400 bg-rose-50' : ''}`}
               />
+              {clinicErrors.address && (
+                <p className="text-[11px] text-rose-600 mt-1 font-medium">{clinicErrors.address}</p>
+              )}
             </div>
 
             <div>
-              <label className="block text-slate-700 font-semibold mb-1">
-                Timezone
-              </label>
+              <label className="ui-label">Timezone</label>
               <SearchableSelect
-                size="md"
+                size="sm"
                 value={timezone}
                 onChange={(val) => setTimezone(val)}
-                placeholder="Select timezone..."
+                placeholder="Select timezone"
                 options={[
                   { value: 'Asia/Kolkata', label: 'Asia/Kolkata (IST +5:30)' },
                   { value: 'Asia/Dubai', label: 'Asia/Dubai (GST +4:00)' },
@@ -269,43 +310,34 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
             </div>
 
             <div>
-              <label className="block text-slate-700 font-semibold mb-1">
-                Consultation Timings
-              </label>
+              <label className="ui-label">Consultation Hours</label>
               <input
                 type="text"
                 value={consultationHours}
                 onChange={(e) => setConsultationHours(e.target.value)}
-                placeholder="e.g. Mon-Sat: 9:00 AM - 1:00 PM, 4:00 PM - 7:30 PM"
+                placeholder="Enter consultation hours"
                 className="ui-input"
               />
             </div>
           </div>
 
-          <div className="flex items-center justify-end pt-3 border-t border-slate-100">
-            <button
-              type="submit"
-              disabled={isSavingClinic}
-              className="ui-btn-primary"
-            >
+          <div className="flex items-center justify-end pt-2 border-t border-slate-100">
+            <button type="submit" disabled={isSavingClinic} className="ui-btn-primary">
               <Save className="w-3.5 h-3.5" />
-              {isSavingClinic ? 'Saving...' : 'Save Clinic Profile'}
+              <span>{isSavingClinic ? 'Saving...' : 'Save Clinic Profile'}</span>
             </button>
           </div>
         </form>
       )}
 
-      {/* Tab 2: User Account & Password */}
       {activeTab === 'profile' && (
-        <form onSubmit={handleSaveProfile} className="ui-card space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-              <User className="w-4 h-4 text-indigo-600" /> Admin Account Profile
-            </h3>
-            <span className="text-[11px] text-slate-400">Update personal name and account password</span>
+        <form onSubmit={handleSaveProfile} noValidate className="ui-card space-y-3.5">
+          <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+            <User className="w-4 h-4 text-indigo-600" />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">Account Profile</h3>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
               <label className="ui-label">Username</label>
               <input
@@ -314,109 +346,99 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
                 value={currentUser?.username || ''}
                 className="ui-input bg-slate-100 text-slate-500 font-mono cursor-not-allowed"
               />
-              <span className="text-[10px] text-slate-400 mt-1 block">Username cannot be changed.</span>
             </div>
 
             <div>
-              <label className="ui-label">Account Role</label>
-              <div className="h-9 px-3 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 font-semibold flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-indigo-600" />
+              <label className="ui-label">Role</label>
+              <div className="h-8 px-2.5 rounded-lg bg-slate-100 border border-slate-200 text-xs text-slate-700 font-semibold flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
                 <span>{currentUser?.role || 'CLINIC_ADMIN'}</span>
               </div>
             </div>
 
-            <div className="md:col-span-2">
+            <div>
               <label className="ui-label">
                 Full Name <span className="text-rose-500">*</span>
               </label>
               <input
                 type="text"
-                required
                 value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFullName(val);
+                  setProfileErrors((prev) => clearOrValidateField(accountProfileFieldSchema, 'fullName', val, prev));
+                }}
                 placeholder="Enter your full name"
-                className="ui-input"
+                className={`ui-input ${profileErrors.fullName ? 'border-rose-400 bg-rose-50' : ''}`}
               />
+              {profileErrors.fullName && (
+                <p className="text-[11px] text-rose-600 mt-1 font-medium">{profileErrors.fullName}</p>
+              )}
             </div>
+          </div>
 
-            <div className="pt-2 md:col-span-2 border-t border-slate-100">
-              <h4 className="font-bold text-slate-800 text-xs flex items-center gap-1.5 mb-2.5">
-                <Lock className="w-3.5 h-3.5 text-indigo-600" /> Change Password (Leave blank to keep current)
-              </h4>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="ui-label text-slate-600">New Password</label>
-                  <input
-                    type="password"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Min 6 characters"
-                    className="ui-input"
-                  />
-                </div>
-                <div>
-                  <label className="ui-label text-slate-600">Confirm New Password</label>
-                  <input
-                    type="password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter new password"
-                    className="ui-input"
-                  />
-                </div>
+          <div className="pt-2 border-t border-slate-100 space-y-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+              <Lock className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Optional Password Update</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="ui-label">New Password</label>
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNewPassword(val);
+                    setProfileErrors((prev) => {
+                      const next = { ...prev };
+                      if (!val || val.length >= 6) delete next.newPassword;
+                      else next.newPassword = 'New password must be at least 6 characters';
+                      if (next.confirmPassword && val === confirmPassword) delete next.confirmPassword;
+                      return next;
+                    });
+                  }}
+                  placeholder="Min 6 characters"
+                  className={`ui-input ${profileErrors.newPassword ? 'border-rose-400 bg-rose-50' : ''}`}
+                />
+                {profileErrors.newPassword && (
+                  <p className="text-[11px] text-rose-600 mt-1 font-medium">{profileErrors.newPassword}</p>
+                )}
+              </div>
+              <div>
+                <label className="ui-label">Confirm New Password</label>
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setConfirmPassword(val);
+                    setProfileErrors((prev) => {
+                      const next = { ...prev };
+                      if (!newPassword || val === newPassword) delete next.confirmPassword;
+                      else next.confirmPassword = 'Passwords do not match';
+                      return next;
+                    });
+                  }}
+                  placeholder="Re-enter new password"
+                  className={`ui-input ${profileErrors.confirmPassword ? 'border-rose-400 bg-rose-50' : ''}`}
+                />
+                {profileErrors.confirmPassword && (
+                  <p className="text-[11px] text-rose-600 mt-1 font-medium">{profileErrors.confirmPassword}</p>
+                )}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center justify-end pt-3 border-t border-slate-100">
-            <button
-              type="submit"
-              disabled={isSavingProfile}
-              className="ui-btn-primary"
-            >
+          <div className="flex items-center justify-end pt-2 border-t border-slate-100">
+            <button type="submit" disabled={isSavingProfile} className="ui-btn-primary">
               <Save className="w-3.5 h-3.5" />
-              {isSavingProfile ? 'Updating...' : 'Update Profile & Password'}
+              <span>{isSavingProfile ? 'Updating...' : 'Save Account Profile'}</span>
             </button>
           </div>
         </form>
       )}
-
-      {/* WhatsApp Reminders Automation Card (Informational only for Clinic Admin) */}
-      <div className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
-          <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-            <BellRing className="w-4 h-4 text-emerald-600" /> 1-Hour Automated WhatsApp Reminders
-          </h3>
-          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-            Meta Cloud API &bull; Active
-          </span>
-        </div>
-
-        <p className="text-xs text-slate-500 leading-relaxed">
-          Patients receive an automated reminder on WhatsApp exactly 1 hour prior to their scheduled consultation, complete with doctor details and clinic address.
-        </p>
-
-        <div className="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-2 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-slate-700 font-mono text-[11px]">Meta Approved Template: appointment_reminder_1hr</span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700">
-              CATEGORY: UTILITY
-            </span>
-          </div>
-          <p className="text-slate-600 font-mono text-[11px] whitespace-pre-wrap bg-white p-3 rounded-lg border border-slate-200">
-{`Hello {{1}},
-
-This is a friendly reminder that your appointment with {{2}} is scheduled in 1 hour at {{3}}.
-
-📍 Clinic Location: {{4}}
-
-Please arrive 10 minutes early. If you need directions or need to reschedule, reply to this message.`}
-          </p>
-          <p className="text-[10px] text-slate-400">
-            Note: WhatsApp API credentials, Webhook endpoints, and Meta Cloud tokens are managed globally by the Super Admin in the Platform Administration portal.
-          </p>
-        </div>
-      </div>
     </div>
   );
 };

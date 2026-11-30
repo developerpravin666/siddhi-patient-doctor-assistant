@@ -94,45 +94,48 @@ async def check_tenant_subscription(
         return None
 
     from sqlalchemy import text
-    if is_postgres():
-        await db_session.execute(text("SET search_path TO public;"))
+    from app.core.database import AsyncSessionLocal
 
-    t_res = await db_session.execute(select(Tenant).where(Tenant.id == user.tenant_id))
-    tenant = t_res.scalar_one_or_none()
-    if not tenant:
-        return None
+    async with AsyncSessionLocal() as sub_session:
+        if is_postgres():
+            await sub_session.execute(text("SET search_path TO public;"))
 
-    sub_status = (getattr(tenant, "subscription_status", None) or "ACTIVE").upper()
-    tenant_status = (tenant.status or "ACTIVE").upper()
-    end_date = getattr(tenant, "subscription_end_date", None)
-    now_utc = datetime.now(timezone.utc)
+        t_res = await sub_session.execute(select(Tenant).where(Tenant.id == user.tenant_id))
+        tenant = t_res.scalar_one_or_none()
+        if not tenant:
+            return None
 
-    days_remaining: Optional[int] = None
-    if end_date is not None:
-        end_aware = end_date if end_date.tzinfo else end_date.replace(tzinfo=timezone.utc)
-        delta_days = (end_aware - now_utc).days
-        days_remaining = delta_days
-        if end_aware < now_utc:
-            if sub_status != "EXPIRED":
-                tenant.subscription_status = "EXPIRED"
-                await db_session.commit()
+        sub_status = (getattr(tenant, "subscription_status", None) or "ACTIVE").upper()
+        tenant_status = (tenant.status or "ACTIVE").upper()
+        end_date = getattr(tenant, "subscription_end_date", None)
+        now_utc = datetime.now(timezone.utc)
+
+        days_remaining: Optional[int] = None
+        if end_date is not None:
+            end_aware = end_date if end_date.tzinfo else end_date.replace(tzinfo=timezone.utc)
+            delta_days = (end_aware - now_utc).days
+            days_remaining = delta_days
+            if end_aware < now_utc:
+                if sub_status != "EXPIRED":
+                    tenant.subscription_status = "EXPIRED"
+                    await sub_session.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Your clinic subscription expired on {end_aware.strftime('%Y-%m-%d')}. Please contact support to renew."
+                )
+
+        if tenant_status != "ACTIVE" or sub_status in ("INACTIVE", "SUSPENDED", "EXPIRED"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Your clinic subscription expired on {end_aware.strftime('%Y-%m-%d')}. Please contact support to renew."
+                detail="Your clinic subscription is currently inactive or suspended. Please contact support to renew."
             )
 
-    if tenant_status != "ACTIVE" or sub_status in ("INACTIVE", "SUSPENDED", "EXPIRED"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Your clinic subscription is currently inactive or suspended. Please contact support to renew."
-        )
-
-    return {
-        "plan": getattr(tenant, "subscription_plan", "TRIAL") or "TRIAL",
-        "status": sub_status,
-        "end_date": end_date.isoformat() if end_date else None,
-        "days_remaining": days_remaining,
-    }
+        return {
+            "plan": getattr(tenant, "subscription_plan", "TRIAL") or "TRIAL",
+            "status": sub_status,
+            "end_date": end_date.isoformat() if end_date else None,
+            "days_remaining": days_remaining,
+        }
 
 
 async def get_optional_admin(
@@ -273,6 +276,12 @@ async def login(credentials: LoginRequest, db_session: AsyncSession = Depends(ge
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password"
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is inactive. Please contact your administrator."
         )
 
     sub_info = await check_tenant_subscription(user, db_session)
@@ -416,7 +425,11 @@ async def forgot_password(
         }
 
     reset_token = create_access_token(
-        data={"sub": user.username, "purpose": "password_reset"},
+        data={
+            "sub": user.username,
+            "purpose": "password_reset",
+            "fp": (user.hashed_password or "")[:16],
+        },
         expires_delta=timedelta(minutes=15),
     )
     logger.info(f"Password reset token generated for user '{user.username}'")
@@ -463,6 +476,12 @@ async def reset_password(
 
     if not user:
         raise HTTPException(status_code=404, detail="User account not found.")
+
+    if decoded.get("fp") != (user.hashed_password or "")[:16]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This password reset token has already been used or invalidated."
+        )
 
     new_hash = get_password_hash(payload.new_password.strip())
     await _update_user_password_everywhere(user, new_hash, db_session)

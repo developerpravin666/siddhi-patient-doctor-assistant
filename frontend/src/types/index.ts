@@ -57,7 +57,6 @@ export interface Tenant {
   owner_name?: string;
   owner_phone?: string;
   owner_email?: string;
-  admin_username?: string;
   status: 'ACTIVE' | 'SUSPENDED';
   created_at: string;
   updated_at: string;

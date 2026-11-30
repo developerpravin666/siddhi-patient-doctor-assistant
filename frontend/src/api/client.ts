@@ -33,15 +33,33 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// Response interceptor to handle token expiry / 401 errors
+// Response interceptor to handle token expiry / 401 and subscription lockout / 403 errors
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response && error.response.status === 401) {
-      // Don't clear on login attempt failures, only on protected resource failures
-      if (!error.config.url?.includes('/auth/login')) {
-        localStorage.removeItem('siddhi_auth_token');
-        localStorage.removeItem('siddhi_user');
+    const status = error.response?.status;
+    const url = error.config?.url || '';
+    const detail = String(error.response?.data?.detail || '');
+
+    if (status === 401 && !url.includes('/auth/login')) {
+      localStorage.removeItem('siddhi_auth_token');
+      localStorage.removeItem('siddhi_user');
+      if (
+        typeof window !== 'undefined' &&
+        !['/login', '/forgot-password', '/reset-password'].includes(window.location.pathname)
+      ) {
+        window.location.href = '/login';
+      }
+    } else if (
+      status === 403 &&
+      !url.includes('/auth/login') &&
+      detail.toLowerCase().includes('subscription') &&
+      (detail.toLowerCase().includes('expired') || detail.toLowerCase().includes('inactive') || detail.toLowerCase().includes('suspended'))
+    ) {
+      localStorage.removeItem('siddhi_auth_token');
+      localStorage.removeItem('siddhi_user');
+      if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+        window.location.href = `/login?sub_error=${encodeURIComponent(detail)}`;
       }
     }
     return Promise.reject(error);
@@ -183,7 +201,6 @@ export const createTenant = async (data: {
   owner_name?: string;
   owner_phone?: string;
   owner_email?: string;
-  admin_username?: string;
   admin_password?: string;
   status?: string;
 }): Promise<Tenant> => {
