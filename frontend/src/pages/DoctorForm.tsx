@@ -19,11 +19,14 @@ import {
   createDoctor,
   updateDoctor,
   getSpecializations,
-  getClinics
+  getClinics,
+  checkDoctorDuplicate,
+  DoctorDuplicateMatch
 } from '../api/client';
 import { Specialization } from '../types';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { clearOrValidateField } from '../utils/validation';
+import { useConfirm } from '../context/ConfirmationContext';
 
 const doctorSchema = z.object({
   name: z.string().trim().min(2, 'Doctor name must be at least 2 characters').max(100, 'Name cannot exceed 100 characters'),
@@ -144,6 +147,31 @@ export const DoctorForm: React.FC = () => {
   const [clinicId, setClinicId] = useState<string>('');
   const [leaveDatesList, setLeaveDatesList] = useState<string[]>([]);
   const [leaveDateInput, setLeaveDateInput] = useState<string>('');
+  const [duplicateMatches, setDuplicateMatches] = useState<DoctorDuplicateMatch[]>([]);
+  const confirm = useConfirm();
+
+  useEffect(() => {
+    const trimmed = formData.name.trim();
+    if (trimmed.length < 2) {
+      setDuplicateMatches([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await checkDoctorDuplicate(trimmed, clinicId || undefined, isEditMode ? id : undefined);
+        if (!cancelled) {
+          setDuplicateMatches(res.exists ? res.matches : []);
+        }
+      } catch {
+        if (!cancelled) setDuplicateMatches([]);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [formData.name, clinicId, isEditMode, id]);
 
   useEffect(() => {
     const initData = async () => {
@@ -290,6 +318,34 @@ export const DoctorForm: React.FC = () => {
     }
 
     try {
+      let confirmDuplicate = false;
+      if (!isEditMode) {
+        let matches = duplicateMatches;
+        if (matches.length === 0) {
+          try {
+            const res = await checkDoctorDuplicate(formData.name.trim(), clinicId || undefined);
+            if (res.exists) {
+              matches = res.matches;
+              setDuplicateMatches(matches);
+            }
+          } catch {
+            // ignore check error and let backend enforce
+          }
+        }
+        if (matches.length > 0) {
+          const ok = await confirm({
+            title: 'Duplicate Doctor Name',
+            message: `You are trying to create a doctor with the same name ("${formData.name.trim()}").`,
+            description: `Existing match: ${matches.map((m) => `${m.name} (${m.specialty})`).join(', ')}. Do you still want to create this doctor?`,
+            confirmText: 'Create Anyway',
+            cancelText: 'Cancel',
+            variant: 'warning',
+          });
+          if (!ok) return;
+          confirmDuplicate = true;
+        }
+      }
+
       setSaving(true);
       const payload = {
         name: formData.name.trim(),
@@ -307,7 +363,7 @@ export const DoctorForm: React.FC = () => {
       if (isEditMode && id) {
         await updateDoctor(id, payload);
       } else {
-        await createDoctor(payload);
+        await createDoctor({ ...payload, confirm_duplicate: confirmDuplicate });
       }
 
       navigate('/doctors');
@@ -403,6 +459,16 @@ export const DoctorForm: React.FC = () => {
               </div>
               {formErrors.name && (
                 <p className="text-[11px] text-rose-600 mt-1 font-medium">{formErrors.name}</p>
+              )}
+              {duplicateMatches.length > 0 && (
+                <div className="mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 mt-0.5 shrink-0" />
+                  <span>
+                    You are trying to create a doctor with the same name (
+                    <strong>{duplicateMatches.map((m) => m.name).join(', ')}</strong> already exists).
+                    {!isEditMode && ' Submitting will ask for confirmation before creating.'}
+                  </span>
+                </div>
               )}
             </div>
 

@@ -92,6 +92,9 @@ class TenantCreate(BaseModel):
     status: str = "ACTIVE"
     subscription_plan: str = "TRIAL"
     subscription_days: int = 14
+    db_type: str = Field("POSTGRESQL", description="POSTGRESQL or SQLITE")
+    sqlite_db_path: Optional[str] = None
+    backup_frequency: str = Field("NONE", description="NONE, DAILY, WEEKLY, MONTHLY")
 
 
 class TenantUpdate(BaseModel):
@@ -100,6 +103,10 @@ class TenantUpdate(BaseModel):
     owner_phone: Optional[str] = None
     owner_email: Optional[str] = None
     status: Optional[str] = None
+    db_type: Optional[str] = Field(None, description="POSTGRESQL or SQLITE")
+    sqlite_db_path: Optional[str] = None
+    migrate_data: bool = Field(True, description="Copy existing tenant data when switching DB engine")
+    backup_frequency: Optional[str] = Field(None, description="NONE, DAILY, WEEKLY, MONTHLY")
 
 
 class TenantOut(BaseModel):
@@ -110,6 +117,11 @@ class TenantOut(BaseModel):
     owner_phone: Optional[str] = None
     owner_email: Optional[str] = None
     status: str
+    db_type: str = "POSTGRESQL"
+    sqlite_db_path: Optional[str] = None
+    backup_frequency: str = "NONE"
+    last_backup_at: Optional[datetime] = None
+    last_backup_file: Optional[str] = None
     subscription_plan: str = "TRIAL"
     subscription_status: str = "ACTIVE"
     subscription_start_date: Optional[datetime] = None
@@ -370,6 +382,7 @@ class DoctorCreate(BaseModel):
     evening_slots: Optional[str] = None
     slot_duration_minutes: int = 15
     is_active: bool = True
+    confirm_duplicate: bool = False
 
 
 class DoctorUpdate(BaseModel):

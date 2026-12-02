@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { Appointment, Doctor, Clinic, Patient, DashboardStats, AdminUser, Tenant, ClinicSubscription, SubscriptionPlanConfig, BillingSummary, SubscriptionInvoice, AuditLog, Enquiry, WhatsAppConfig, Specialization, WebhookEvent } from '../types';
+import { Appointment, Doctor, Clinic, Patient, DashboardStats, AdminUser, Tenant, TenantBackupItem, ClinicSubscription, SubscriptionPlanConfig, BillingSummary, SubscriptionInvoice, AuditLog, Enquiry, WhatsAppConfig, Specialization, WebhookEvent } from '../types';
 import { API_BASE_URL, getApiBaseUrl } from '../config';
 
 export { API_BASE_URL, getApiBaseUrl };
@@ -216,8 +216,46 @@ export const createTenant = async (data: {
   owner_email?: string;
   admin_password?: string;
   status?: string;
+  db_type?: 'POSTGRESQL' | 'SQLITE';
+  sqlite_db_path?: string;
+  backup_frequency?: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
 }): Promise<Tenant> => {
   const res = await api.post('/api/v1/admin/tenants', data);
+  return res.data;
+};
+
+export interface TenantDbCompareTable {
+  source_count: number;
+  target_count: number;
+  to_insert: number;
+  to_update: number;
+  unchanged: number;
+  only_in_target: number;
+}
+
+export interface TenantDbCompareResult {
+  source_db: string;
+  target_db: string;
+  target_location: string;
+  target_exists: boolean;
+  total_to_insert: number;
+  total_to_update: number;
+  total_changes: number;
+  tables: Record<'clinics' | 'doctors' | 'patients' | 'appointments' | 'users', TenantDbCompareTable>;
+  sample_changes: string[];
+}
+
+export const compareTenantDatabase = async (
+  tenantId: string,
+  targetDbType: 'POSTGRESQL' | 'SQLITE',
+  sqliteDbPath?: string
+): Promise<TenantDbCompareResult> => {
+  const res = await api.get(`/api/v1/admin/tenants/${tenantId}/db-compare`, {
+    params: {
+      target_db_type: targetDbType,
+      sqlite_db_path: sqliteDbPath || undefined,
+    },
+  });
   return res.data;
 };
 
@@ -229,10 +267,51 @@ export const updateTenant = async (
     owner_phone?: string;
     owner_email?: string;
     status?: string;
+    db_type?: 'POSTGRESQL' | 'SQLITE';
+    sqlite_db_path?: string;
+    migrate_data?: boolean;
+    backup_frequency?: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
   }
 ): Promise<Tenant> => {
   const res = await api.put(`/api/v1/admin/tenants/${id}`, data);
   return res.data;
+};
+
+export const downloadTenantExcelBackup = async (tenantId: string, fallbackName = 'backup'): Promise<void> => {
+  const res = await api.get(`/api/v1/admin/tenants/${tenantId}/backup/download`, { responseType: 'blob' });
+  const disposition = res.headers['content-disposition'] || '';
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || `${fallbackName}_backup.xlsx`;
+  const url = URL.createObjectURL(new Blob([res.data]));
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+};
+
+export const runTenantBackup = async (tenantId: string): Promise<TenantBackupItem> => {
+  const res = await api.post(`/api/v1/admin/tenants/${tenantId}/backup/run`);
+  return res.data;
+};
+
+export const getTenantBackups = async (tenantId: string): Promise<TenantBackupItem[]> => {
+  const res = await api.get(`/api/v1/admin/tenants/${tenantId}/backups`);
+  return res.data;
+};
+
+export const downloadSavedTenantBackup = async (tenantId: string, filename: string): Promise<void> => {
+  const res = await api.get(`/api/v1/admin/tenants/${tenantId}/backups/${encodeURIComponent(filename)}`, { responseType: 'blob' });
+  const url = URL.createObjectURL(new Blob([res.data]));
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 };
 
 // -----------------------------------------------------------------------------
@@ -369,6 +448,29 @@ export const getDoctor = async (id: string): Promise<Doctor> => {
   return res.data;
 };
 
+export interface DoctorDuplicateMatch {
+  id: string;
+  name: string;
+  specialty: string;
+  clinic_id: string;
+  is_active: boolean;
+}
+
+export const checkDoctorDuplicate = async (
+  name: string,
+  clinicId?: string,
+  excludeId?: string
+): Promise<{ exists: boolean; matches: DoctorDuplicateMatch[] }> => {
+  const res = await api.get('/api/v1/admin/doctors/check-duplicate', {
+    params: {
+      name,
+      clinic_id: clinicId || undefined,
+      exclude_id: excludeId || undefined,
+    },
+  });
+  return res.data;
+};
+
 export const createDoctor = async (data: {
   clinic_id?: string;
   name: string;
@@ -379,6 +481,7 @@ export const createDoctor = async (data: {
   evening_slots?: string;
   slot_duration_minutes?: number;
   is_active?: boolean;
+  confirm_duplicate?: boolean;
 }): Promise<Doctor> => {
   const res = await api.post('/api/v1/admin/doctors', data);
   return res.data;

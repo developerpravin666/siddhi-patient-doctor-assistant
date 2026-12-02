@@ -19,6 +19,7 @@ from app.core.tenant_context import set_tenant_override, reset_tenant_override
 from app.core.database import init_db, check_db_health
 from app.services.database_service import db
 from app.services.reminder_service import check_and_send_1hr_reminders
+from app.services.backup_service import check_and_run_scheduled_backups
 from app.api.v1.webhook import router as webhook_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.appointments import router as appointments_router
@@ -52,6 +53,13 @@ async def lifespan(app: FastAPI):
             "interval",
             seconds=settings.REMINDER_CHECK_INTERVAL_SECONDS,
             id="check_1hr_reminders",
+            replace_existing=True
+        )
+        scheduler.add_job(
+            check_and_run_scheduled_backups,
+            "interval",
+            seconds=3600,
+            id="check_scheduled_backups",
             replace_existing=True
         )
         scheduler.start()

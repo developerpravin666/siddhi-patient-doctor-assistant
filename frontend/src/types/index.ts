@@ -128,8 +128,19 @@ export interface Tenant {
   owner_phone?: string;
   owner_email?: string;
   status: 'ACTIVE' | 'SUSPENDED';
+  db_type?: 'POSTGRESQL' | 'SQLITE';
+  sqlite_db_path?: string | null;
+  backup_frequency?: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
+  last_backup_at?: string | null;
+  last_backup_file?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface TenantBackupItem {
+  filename: string;
+  size_bytes: number;
+  created_at: string;
 }
 
 export interface Appointment {

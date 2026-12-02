@@ -19,7 +19,7 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { z } from 'zod';
-import { getTenant, createTenant, updateTenant } from '../api/client';
+import { getTenant, createTenant, updateTenant, compareTenantDatabase, TenantDbCompareResult } from '../api/client';
 import { clearOrValidateField } from '../utils/validation';
 
 const tenantCreateSchema = z.object({
@@ -81,6 +81,11 @@ export const TenantForm: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const isEditMode = Boolean(id);
   const navigate = useNavigate();
+  const [showSwitchModal, setShowSwitchModal] = useState(false);
+  const [pendingFormData, setPendingFormData] = useState<any>(null);
+  const [comparingDb, setComparingDb] = useState(false);
+  const [compareResult, setCompareResult] = useState<TenantDbCompareResult | null>(null);
+  const [compareError, setCompareError] = useState('');
 
   // Form Fields
   const [clinicName, setClinicName] = useState('');
@@ -90,6 +95,10 @@ export const TenantForm: React.FC = () => {
   const [ownerEmail, setOwnerEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('clinic123');
   const [status, setStatus] = useState<'ACTIVE' | 'SUSPENDED'>('ACTIVE');
+  const [dbType, setDbType] = useState<'POSTGRESQL' | 'SQLITE'>('POSTGRESQL');
+  const [originalDbType, setOriginalDbType] = useState<'POSTGRESQL' | 'SQLITE'>('POSTGRESQL');
+  const [sqliteDbPath, setSqliteDbPath] = useState('');
+  const [backupFrequency, setBackupFrequency] = useState<'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY'>('NONE');
 
   // UI States
   const [showPassword, setShowPassword] = useState(false);
@@ -120,6 +129,11 @@ export const TenantForm: React.FC = () => {
           setOwnerPhone(data.owner_phone || '');
           setOwnerEmail(data.owner_email || '');
           setStatus((data.status as 'ACTIVE' | 'SUSPENDED') || 'ACTIVE');
+          const loadedDb = (data.db_type as 'POSTGRESQL' | 'SQLITE') || 'POSTGRESQL';
+          setDbType(loadedDb);
+          setOriginalDbType(loadedDb);
+          setSqliteDbPath(data.sqlite_db_path || '');
+          setBackupFrequency((data.backup_frequency as 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY') || 'NONE');
         } catch (err: any) {
           setErrorMessage(err.response?.data?.detail || 'Failed to load clinic tenant');
         } finally {
@@ -186,18 +200,50 @@ export const TenantForm: React.FC = () => {
       return;
     }
 
+    if (isEditMode && id && dbType !== originalDbType) {
+      setPendingFormData(formData);
+      setCompareResult(null);
+      setCompareError('');
+      setComparingDb(true);
+      setShowSwitchModal(true);
+      try {
+        const cmp = await compareTenantDatabase(
+          id,
+          dbType,
+          dbType === 'SQLITE' ? (sqliteDbPath.trim() || undefined) : undefined
+        );
+        setCompareResult(cmp);
+      } catch (err: any) {
+        setCompareError(err.response?.data?.detail || 'Could not compare databases before switching.');
+      } finally {
+        setComparingDb(false);
+      }
+      return;
+    }
+
+    await executeSave(formData, false);
+  };
+
+  const executeSave = async (formData: any, shouldMigrateData: boolean) => {
+    setShowSwitchModal(false);
+    setPendingFormData(null);
     try {
-      setSaving(true);
       if (isEditMode && id) {
+        setSaving(true);
         await updateTenant(id, {
           name: formData.name,
           owner_name: formData.owner_name,
           owner_phone: formData.owner_phone,
           owner_email: formData.owner_email,
           status: formData.status,
+          db_type: dbType,
+          sqlite_db_path: dbType === 'SQLITE' ? (sqliteDbPath.trim() || undefined) : undefined,
+          migrate_data: shouldMigrateData,
+          backup_frequency: backupFrequency,
         });
         navigate('/tenants');
       } else {
+        setSaving(true);
         const created = await createTenant({
           name: formData.name,
           schema_name: formData.schema_name || undefined,
@@ -206,6 +252,9 @@ export const TenantForm: React.FC = () => {
           owner_email: formData.owner_email,
           admin_password: formData.admin_password,
           status: formData.status,
+          db_type: dbType,
+          sqlite_db_path: dbType === 'SQLITE' ? (sqliteDbPath.trim() || undefined) : undefined,
+          backup_frequency: backupFrequency,
         });
 
         const derivedUsername = formData.owner_email && formData.owner_email.includes('@')
@@ -465,6 +514,62 @@ export const TenantForm: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* Database Engine & Automated Excel Backup */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+              <div>
+                <label className="ui-label">Database Engine</label>
+                <select
+                  value={dbType}
+                  onChange={(e) => setDbType(e.target.value as 'POSTGRESQL' | 'SQLITE')}
+                  className="ui-input"
+                >
+                  <option value="POSTGRESQL">PostgreSQL (Cloud Schema)</option>
+                  <option value="SQLITE">SQLite (Local File)</option>
+                </select>
+              </div>
+
+              {dbType === 'SQLITE' && (
+                <div>
+                  <label className="ui-label">Local SQLite File Path (Optional)</label>
+                  <input
+                    type="text"
+                    value={sqliteDbPath}
+                    onChange={(e) => setSqliteDbPath(e.target.value)}
+                    placeholder={`data/tenants/${schemaName || 'clinic_name'}.db`}
+                    className="ui-input font-mono"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="ui-label">Excel Backup Schedule (.xlsx)</label>
+                <select
+                  value={backupFrequency}
+                  onChange={(e) => setBackupFrequency(e.target.value as 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY')}
+                  className="ui-input"
+                >
+                  <option value="NONE">Manual Only (Off)</option>
+                  <option value="DAILY">Daily Backup</option>
+                  <option value="WEEKLY">Weekly Backup</option>
+                  <option value="MONTHLY">Monthly Backup</option>
+                </select>
+              </div>
+            </div>
+
+            {isEditMode && dbType !== originalDbType && (
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-900">
+                <Database className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+                <div>
+                  <span className="font-bold block">
+                    Database change pending ({originalDbType} &rarr; {dbType})
+                  </span>
+                  <span className="text-[11px] text-amber-800">
+                    When you click Save Changes, you can choose to either <strong>Switch &amp; Sync Data</strong> (copy &amp; update all Clinics, Doctors, Patients, Appointments, and Users) or <strong>Switch Without Sync</strong>.
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Section 2: Owner & Chief Doctor Details */}
@@ -613,6 +718,131 @@ export const TenantForm: React.FC = () => {
             </button>
           </div>
         </form>
+      )}
+
+      {showSwitchModal && pendingFormData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xl max-w-2xl w-full p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                <Database className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Compare &amp; Switch Database ({originalDbType} → {dbType})
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  Review the data differences between <span className="font-semibold">{originalDbType}</span> and{' '}
+                  <span className="font-semibold">{dbType}</span> before choosing whether to sync or skip.
+                </p>
+              </div>
+            </div>
+
+            {comparingDb ? (
+              <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500 font-medium">
+                <div className="w-4 h-4 border-2 border-purple-600 border-t-transparent rounded-full animate-spin" />
+                <span>Comparing {originalDbType} and {dbType} tables...</span>
+              </div>
+            ) : compareError ? (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                {compareError}
+              </div>
+            ) : compareResult ? (
+              <div className="space-y-3">
+                <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                      <tr>
+                        <th className="px-3 py-2">Table</th>
+                        <th className="px-3 py-2 text-right">{compareResult.source_db}</th>
+                        <th className="px-3 py-2 text-right">{compareResult.target_db}</th>
+                        <th className="px-3 py-2 text-right text-emerald-700">New</th>
+                        <th className="px-3 py-2 text-right text-amber-700">Updated</th>
+                        <th className="px-3 py-2 text-right text-slate-500">Same</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(
+                        [
+                          ['clinics', 'Clinics'],
+                          ['doctors', 'Doctors'],
+                          ['patients', 'Patients'],
+                          ['appointments', 'Appointments'],
+                          ['users', 'Users'],
+                        ] as const
+                      ).map(([key, label]) => {
+                        const row = compareResult.tables[key];
+                        return (
+                          <tr key={key} className="hover:bg-slate-50/70">
+                            <td className="px-3 py-1.5 font-medium text-slate-800">{label}</td>
+                            <td className="px-3 py-1.5 text-right font-mono">{row.source_count}</td>
+                            <td className="px-3 py-1.5 text-right font-mono">{row.target_count}</td>
+                            <td className="px-3 py-1.5 text-right font-mono font-semibold text-emerald-700">
+                              {row.to_insert > 0 ? `+${row.to_insert}` : '0'}
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-mono font-semibold text-amber-700">
+                              {row.to_update}
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-mono text-slate-500">{row.unchanged}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {compareResult.sample_changes.length > 0 ? (
+                  <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200 space-y-1">
+                    <div className="text-[11px] font-bold text-amber-900">
+                      Detected Changes ({compareResult.total_to_insert} new, {compareResult.total_to_update} updated):
+                    </div>
+                    <ul className="text-[11px] text-amber-800 space-y-0.5 max-h-28 overflow-y-auto list-disc list-inside">
+                      {compareResult.sample_changes.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 font-medium">
+                    Both databases already have identical records (0 new, 0 updated).
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSwitchModal(false);
+                  setPendingFormData(null);
+                  setCompareResult(null);
+                }}
+                className="ui-btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={comparingDb}
+                onClick={() => executeSave(pendingFormData, false)}
+                className="ui-btn-secondary border-amber-300 text-amber-800 hover:bg-amber-50 disabled:opacity-50"
+              >
+                Skip Sync &amp; Switch
+              </button>
+              <button
+                type="button"
+                disabled={comparingDb}
+                onClick={() => executeSave(pendingFormData, true)}
+                className="ui-btn-primary bg-purple-600 hover:bg-purple-700 disabled:opacity-50"
+              >
+                {compareResult && compareResult.total_changes > 0
+                  ? `Sync ${compareResult.total_changes} Change${compareResult.total_changes === 1 ? '' : 's'} & Switch`
+                  : 'Sync & Switch'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

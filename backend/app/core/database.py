@@ -1,5 +1,7 @@
 import logging
+import os
 import re
+from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Dict, Any, Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
@@ -7,6 +9,8 @@ from sqlalchemy.orm import DeclarativeBase
 from app.core.config import settings
 
 logger = logging.getLogger("database")
+_sqlite_engines: Dict[str, Any] = {}
+_sqlite_session_makers: Dict[str, async_sessionmaker] = {}
 
 
 def create_engine_instance(db_url: str):
@@ -221,18 +225,131 @@ async def provision_tenant_schema(schema_name: str, eng=None) -> str:
     return safe_schema
 
 
+def resolve_tenant_sqlite_path(schema_name: str, custom_path: Optional[str] = None) -> str:
+    """
+    Resolves a safe local SQLite file path for a tenant.
+    """
+    safe_schema = sanitize_schema_name(schema_name)
+    if custom_path and custom_path.strip():
+        raw = custom_path.strip()
+        if not raw.endswith(".db"):
+            raw = f"{raw}.db"
+        return os.path.abspath(raw)
+    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data", "tenants"))
+    os.makedirs(base_dir, exist_ok=True)
+    return os.path.join(base_dir, f"{safe_schema}.db")
+
+
+def get_sqlite_session_maker(sqlite_path: str) -> async_sessionmaker:
+    abs_path = os.path.abspath(sqlite_path)
+    os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+    if abs_path not in _sqlite_session_makers:
+        url = f"sqlite+aiosqlite:///{abs_path.replace(chr(92), '/')}"
+        eng = create_async_engine(url, echo=settings.DB_ECHO, future=True)
+        _sqlite_engines[abs_path] = eng
+        _sqlite_session_makers[abs_path] = async_sessionmaker(
+            bind=eng,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            autocommit=False,
+            autoflush=False,
+        )
+    return _sqlite_session_makers[abs_path]
+
+
+async def provision_tenant_sqlite(sqlite_path: str) -> str:
+    """
+    Provisions a local SQLite database file for a tenant with all clinical tables.
+    """
+    abs_path = os.path.abspath(sqlite_path)
+    get_sqlite_session_maker(abs_path)
+    eng = _sqlite_engines[abs_path]
+    async with eng.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    logger.info(f"Provisioned local SQLite database for tenant at: {abs_path}")
+    return abs_path
+
+
+@asynccontextmanager
+async def open_tenant_session(
+    schema_name: str,
+    db_type: str = "POSTGRESQL",
+    sqlite_db_path: Optional[str] = None,
+) -> AsyncGenerator[AsyncSession, None]:
+    """
+    Opens an AsyncSession routed either to the tenant's dedicated local SQLite file
+    or to the tenant's dedicated PostgreSQL schema.
+    """
+    if (db_type or "POSTGRESQL").upper() == "SQLITE":
+        target_path = resolve_tenant_sqlite_path(schema_name, sqlite_db_path)
+        await provision_tenant_sqlite(target_path)
+        maker = get_sqlite_session_maker(target_path)
+        async with maker() as session:
+            try:
+                yield session
+            finally:
+                await session.close()
+    else:
+        async with AsyncSessionLocal() as session:
+            try:
+                if is_postgres():
+                    safe_schema = sanitize_schema_name(schema_name)
+                    await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
+                yield session
+            finally:
+                await session.close()
+
+
+def session_is_postgres(session: AsyncSession) -> bool:
+    """Returns True if the given AsyncSession is bound to PostgreSQL."""
+    try:
+        bind = session.get_bind()
+        return getattr(getattr(bind, "dialect", None), "name", "") == "postgresql"
+    except Exception:
+        return False
+
+
+async def get_tenant_db_meta(schema_name: str) -> tuple[str, Optional[str]]:
+    """
+    Looks up (db_type, sqlite_db_path) for a tenant schema in public.tenants.
+    """
+    safe_schema = sanitize_schema_name(schema_name)
+    try:
+        async with AsyncSessionLocal() as meta_sess:
+            if is_postgres():
+                await meta_sess.execute(text("SET search_path TO public;"))
+            row = (await meta_sess.execute(
+                text("SELECT db_type, sqlite_db_path FROM public.tenants WHERE schema_name = :s LIMIT 1;")
+                if is_postgres() else
+                text("SELECT db_type, sqlite_db_path FROM tenants WHERE schema_name = :s LIMIT 1;"),
+                {"s": safe_schema},
+            )).first()
+            if row:
+                return ((row[0] or "POSTGRESQL").upper(), row[1])
+    except Exception:
+        pass
+    return ("POSTGRESQL", None)
+
+
+@asynccontextmanager
+async def open_session_for_schema(schema_name: str) -> AsyncGenerator[AsyncSession, None]:
+    """
+    Opens an AsyncSession routed automatically to the tenant's configured DB
+    (local SQLite file when db_type='SQLITE', or PostgreSQL schema otherwise).
+    """
+    safe_schema = sanitize_schema_name(schema_name)
+    db_type, sqlite_path = await get_tenant_db_meta(safe_schema)
+    async with open_tenant_session(safe_schema, db_type=db_type, sqlite_db_path=sqlite_path) as session:
+        yield session
+
+
 async def get_db_for_tenant(tenant_schema: str = "clinic_default") -> AsyncGenerator[AsyncSession, None]:
     """
-    Yields an async database session configured with PostgreSQL search_path set to tenant_schema.
+    Yields an async database session routed to either the tenant's local SQLite file
+    (when db_type='SQLITE') or its PostgreSQL schema (search_path).
     """
-    async with AsyncSessionLocal() as session:
-        try:
-            if is_postgres():
-                safe_schema = sanitize_schema_name(tenant_schema)
-                await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
-            yield session
-        finally:
-            await session.close()
+    async with open_session_for_schema(tenant_schema) as session:
+        yield session
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
@@ -291,6 +408,11 @@ async def init_db():
                         max_staff INTEGER DEFAULT 10,
                         monthly_price INTEGER DEFAULT 0,
                         billing_notes TEXT,
+                        db_type VARCHAR(20) DEFAULT 'POSTGRESQL',
+                        sqlite_db_path VARCHAR(255),
+                        backup_frequency VARCHAR(20) DEFAULT 'NONE',
+                        last_backup_at TIMESTAMP WITH TIME ZONE,
+                        last_backup_file VARCHAR(255),
                         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
                         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                     );
@@ -412,6 +534,11 @@ async def init_db():
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS max_staff INTEGER DEFAULT 10;",
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS monthly_price INTEGER DEFAULT 0;",
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS billing_notes TEXT;",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS db_type VARCHAR(20) DEFAULT 'POSTGRESQL';",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS sqlite_db_path VARCHAR(255);",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS backup_frequency VARCHAR(20) DEFAULT 'NONE';",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS last_backup_at TIMESTAMP WITH TIME ZONE;",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS last_backup_file VARCHAR(255);",
                     "ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS permissions JSON;",
                     "ALTER TABLE public.admin_users ALTER COLUMN role DROP DEFAULT;",
                 ]

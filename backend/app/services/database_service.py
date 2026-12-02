@@ -5,7 +5,7 @@ import pytz
 from dateutil import parser
 from sqlalchemy import select, and_, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.database import AsyncSessionLocal, provision_tenant_schema, is_postgres, sanitize_schema_name
+from app.core.database import AsyncSessionLocal, provision_tenant_schema, is_postgres, sanitize_schema_name, open_session_for_schema, session_is_postgres
 from app.core.config import settings
 from app.core.security import get_password_hash
 from app.models.domain import Tenant, Clinic, Doctor, Patient, Appointment, AdminUser, Specialization, get_default_permissions
@@ -109,10 +109,8 @@ class DatabaseService:
         Retrieves real-time clinic profile, consultation hours, and bot configuration from database.
         """
         safe_schema = await DatabaseService.resolve_schema(tenant_schema)
-        async with AsyncSessionLocal() as session:
+        async with open_session_for_schema(safe_schema) as session:
             try:
-                if is_postgres():
-                    await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
                 stmt = select(Clinic).limit(1)
                 res = await session.execute(stmt)
                 c = res.scalar_one_or_none()
@@ -145,10 +143,8 @@ class DatabaseService:
         Retrieves all active doctors with specialties and schedule parameters from database.
         """
         safe_schema = await DatabaseService.resolve_schema(tenant_schema)
-        async with AsyncSessionLocal() as session:
+        async with open_session_for_schema(safe_schema) as session:
             try:
-                if is_postgres():
-                    await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
                 stmt = select(Doctor).where(Doctor.is_active == True).order_by(Doctor.name)
                 res = await session.execute(stmt)
                 doctors = res.scalars().all()
@@ -172,9 +168,7 @@ class DatabaseService:
     @staticmethod
     async def get_booked_slots_for_date(date: str, doctor_id: Optional[str] = None, tenant_schema: str = "public") -> List[str]:
         safe_schema = await DatabaseService.resolve_schema(tenant_schema)
-        async with AsyncSessionLocal() as session:
-            if is_postgres():
-                await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
+        async with open_session_for_schema(safe_schema) as session:
             stmt = select(Appointment.time_slot).where(
                 and_(
                     Appointment.appointment_date == date,
@@ -189,11 +183,8 @@ class DatabaseService:
     @staticmethod
     async def create_appointment(data: Dict[str, Any], tenant_schema: str = "public") -> Dict[str, Any]:
         safe_schema = await DatabaseService.resolve_schema(tenant_schema)
-        async with AsyncSessionLocal() as session:
+        async with open_session_for_schema(safe_schema) as session:
             try:
-                if is_postgres():
-                    await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
-
                 # 1. Retrieve clinic and doctor for this tenant schema
                 clinic_id = data.get("clinic_id")
                 clinic = None
@@ -291,7 +282,7 @@ class DatabaseService:
                 await session.flush()
                 await session.commit()
 
-                if is_postgres():
+                if session_is_postgres(session):
                     await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
                 try:
                     await session.refresh(new_appointment)
@@ -328,10 +319,8 @@ class DatabaseService:
         last10 = digits[-10:] if len(digits) >= 10 else digits
         today_str = datetime.now().strftime("%Y-%m-%d")
 
-        async with AsyncSessionLocal() as session:
+        async with open_session_for_schema(safe_schema) as session:
             try:
-                if is_postgres():
-                    await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
 
                 stmt = select(Appointment).where(
                     and_(
@@ -379,10 +368,8 @@ class DatabaseService:
         digits = "".join(filter(str.isdigit, clean))
         is_phone = len(digits) >= 7
 
-        async with AsyncSessionLocal() as session:
+        async with open_session_for_schema(safe_schema) as session:
             try:
-                if is_postgres():
-                    await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
 
                 if is_phone:
                     last10 = digits[-10:] if len(digits) >= 10 else digits
@@ -426,10 +413,8 @@ class DatabaseService:
         Cancels an appointment and frees up the slot for other patients.
         """
         safe_schema = await DatabaseService.resolve_schema(tenant_schema)
-        async with AsyncSessionLocal() as session:
+        async with open_session_for_schema(safe_schema) as session:
             try:
-                if is_postgres():
-                    await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
 
                 stmt = select(Appointment).where(Appointment.id == appointment_id)
                 res = await session.execute(stmt)
@@ -463,10 +448,8 @@ class DatabaseService:
         Reschedules an appointment to a new date and time slot with double-booking prevention.
         """
         safe_schema = await DatabaseService.resolve_schema(tenant_schema)
-        async with AsyncSessionLocal() as session:
+        async with open_session_for_schema(safe_schema) as session:
             try:
-                if is_postgres():
-                    await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
 
                 stmt = select(Appointment).where(Appointment.id == appointment_id)
                 res = await session.execute(stmt)
@@ -554,42 +537,40 @@ class DatabaseService:
 
             for sch in schemas_to_check:
                 try:
-                    if is_postgres():
-                        await session.execute(text(f'SET search_path TO "{sch}", public;'))
-
-                    stmt = select(Appointment).where(
-                        and_(
-                            Appointment.status == "CONFIRMED",
-                            Appointment.reminder_sent == False,
-                            Appointment.appointment_datetime >= window_start,
-                            Appointment.appointment_datetime <= window_end
+                    async with open_session_for_schema(sch) as t_sess:
+                        stmt = select(Appointment).where(
+                            and_(
+                                Appointment.status == "CONFIRMED",
+                                Appointment.reminder_sent == False,
+                                Appointment.appointment_datetime >= window_start,
+                                Appointment.appointment_datetime <= window_end
+                            )
                         )
-                    )
-                    res = await session.execute(stmt)
-                    appointments = res.scalars().all()
-                    if not appointments:
-                        continue
+                        res = await t_sess.execute(stmt)
+                        appointments = res.scalars().all()
+                        if not appointments:
+                            continue
 
-                    clinic_res = await session.execute(select(Clinic).limit(1))
-                    clinic = clinic_res.scalar_one_or_none()
-                    pid = clinic.whatsapp_phone_number_id if clinic else None
-                    tok = clinic.whatsapp_access_token if clinic else None
+                        clinic_res = await t_sess.execute(select(Clinic).limit(1))
+                        clinic = clinic_res.scalar_one_or_none()
+                        pid = clinic.whatsapp_phone_number_id if clinic else None
+                        tok = clinic.whatsapp_access_token if clinic else None
 
-                    for a in appointments:
-                        results.append({
-                            "id": a.id,
-                            "tenant_schema": sch,
-                            "patient_name": a.patient_name,
-                            "mobile_number": a.mobile_number,
-                            "doctor_name": a.doctor_name,
-                            "clinic_name": a.clinic_name,
-                            "clinic_address": a.clinic_address,
-                            "date": a.appointment_date,
-                            "time_slot": a.time_slot,
-                            "appointment_datetime": a.appointment_datetime,
-                            "phone_number_id": pid,
-                            "access_token": tok,
-                        })
+                        for a in appointments:
+                            results.append({
+                                "id": a.id,
+                                "tenant_schema": sch,
+                                "patient_name": a.patient_name,
+                                "mobile_number": a.mobile_number,
+                                "doctor_name": a.doctor_name,
+                                "clinic_name": a.clinic_name,
+                                "clinic_address": a.clinic_address,
+                                "date": a.appointment_date,
+                                "time_slot": a.time_slot,
+                                "appointment_datetime": a.appointment_datetime,
+                                "phone_number_id": pid,
+                                "access_token": tok,
+                            })
                 except Exception as e:
                     logger.warning(f"Error checking reminders in schema '{sch}': {e}")
                     continue
@@ -599,8 +580,8 @@ class DatabaseService:
     @staticmethod
     async def mark_reminder_sent(appointment_id: str, tenant_schema: str = "public"):
         safe_schema = await DatabaseService.resolve_schema(tenant_schema)
-        async with AsyncSessionLocal() as session:
-            if is_postgres():
+        async with open_session_for_schema(safe_schema) as session:
+            if session_is_postgres(session):
                 await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
             stmt = select(Appointment).where(Appointment.id == appointment_id)
             res = await session.execute(stmt)
@@ -612,9 +593,8 @@ class DatabaseService:
 
     @staticmethod
     async def get_stats(tenant_schema: str = "clinic_default") -> Dict[str, Any]:
-        async with AsyncSessionLocal() as session:
-            if is_postgres():
-                await session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
+        safe_schema = await DatabaseService.resolve_schema(tenant_schema)
+        async with open_session_for_schema(safe_schema) as session:
             today_str = datetime.now().strftime("%Y-%m-%d")
 
             total_appts = await session.scalar(select(func.count(Appointment.id)))
