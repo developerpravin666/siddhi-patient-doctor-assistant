@@ -12,6 +12,7 @@ import { PricingPage } from './pages/PricingPage';
 import { AboutPage } from './pages/AboutPage';
 import { ContactPage } from './pages/ContactPage';
 import { EnquiriesPage } from './pages/EnquiriesPage';
+import { AICalculator } from './pages/AICalculator';
 import { Dashboard } from './pages/Dashboard';
 import { Appointments } from './pages/Appointments';
 import { WhatsAppSimulator } from './pages/WhatsAppSimulator';
@@ -133,6 +134,15 @@ export const App: React.FC = () => {
             element={
               <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
                 <EnquiriesPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="ai-calculator"
+            element={
+              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                <AICalculator />
               </ProtectedRoute>
             }
           />

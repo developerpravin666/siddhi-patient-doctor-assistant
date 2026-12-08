@@ -14,7 +14,8 @@ import {
   Stethoscope, 
   Radio,
   ShieldCheck,
-  Mail
+  Mail,
+  Calculator
 } from 'lucide-react';
 import { UserRole, AdminUser } from '../types';
 
@@ -116,6 +117,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
               path: '/enquiries',
               label: 'Enquiries',
               icon: Mail,
+              isVisible: true,
+            },
+            {
+              id: 'ai-calculator',
+              path: '/ai-calculator',
+              label: 'AI Calculator',
+              icon: Calculator,
+              badge: 'Voice',
+              badgeColor: 'bg-purple-900/60 text-purple-200 border-purple-700/60',
               isVisible: true,
             },
           ],
