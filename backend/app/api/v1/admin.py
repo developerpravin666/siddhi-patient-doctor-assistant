@@ -1,27 +1,101 @@
 import logging
 import json
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Response
+from fastapi.responses import StreamingResponse, FileResponse
 from sqlalchemy import select, text, func, asc, desc, or_, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
-from app.core.database import get_db, sanitize_schema_name, provision_tenant_schema, is_postgres
+from app.core.database import (
+    get_db,
+    sanitize_schema_name,
+    provision_tenant_schema,
+    provision_tenant_sqlite,
+    resolve_tenant_sqlite_path,
+    open_tenant_session,
+    open_session_for_schema,
+    get_tenant_db_meta,
+    is_postgres,
+)
 from app.core.security import get_password_hash
-from app.models.domain import Tenant, Clinic, Doctor, Patient, Appointment, AdminUser, Specialization, get_default_permissions
+from app.models.domain import Tenant, Clinic, Doctor, Patient, Appointment, AdminUser, Specialization, WebhookEvent, SubscriptionInvoice, AuditLog, SubscriptionPlanConfig, Enquiry, get_default_permissions
 from app.models.schemas import (
     DoctorOut, DoctorCreate, DoctorUpdate, DoctorStatusUpdate,
     ClinicOut, ClinicCreate, ClinicUpdate,
     PatientOut, PatientCreate, PatientUpdate, PatientStatusUpdate,
     TenantOut, TenantCreate, TenantUpdate,
+    SubscriptionOut, SubscriptionUpdate, SubscriptionRenewRequest,
+    SubscriptionInvoiceOut, BillingUpgradeRequest, BillingSummaryOut, AuditLogOut,
+    SubscriptionPlanConfigOut, SubscriptionPlanConfigUpdate, EnquiryOut,
     AdminUserOut, AdminUserCreate, AdminUserUpdate,
     SpecializationOut, SpecializationCreate, SpecializationUpdate, SpecializationStatusUpdate,
-    WhatsAppConfigOut, WhatsAppConfigUpdate, WhatsAppTestRequest
+    WhatsAppConfigOut, WhatsAppConfigUpdate, WhatsAppTestRequest,
+    WebhookEventOut
 )
 from app.api.v1.auth import get_current_admin, get_optional_admin, require_roles, require_permission, resolve_user_tenant_schema
 from app.services.database_service import db
 
 router = APIRouter(prefix="/admin", tags=["Admin Management"])
 logger = logging.getLogger("admin_api")
+
+PLAN_DEFAULTS: Dict[str, Dict[str, Any]] = {
+    "TRIAL": {"display_name": "Free Trial", "description": "14-day trial workspace", "days": 14, "max_doctors": 2, "max_staff": 3, "monthly_price": 0, "discount_3m_pct": 10, "discount_1y_pct": 10},
+    "BASIC": {"display_name": "Basic", "description": "For single-specialty clinics", "days": 30, "max_doctors": 5, "max_staff": 10, "monthly_price": 999, "discount_3m_pct": 10, "discount_1y_pct": 10},
+    "PRO": {"display_name": "Pro", "description": "For growing multi-doctor clinics", "days": 30, "max_doctors": 20, "max_staff": 50, "monthly_price": 2499, "discount_3m_pct": 10, "discount_1y_pct": 10},
+    "ENTERPRISE": {"display_name": "Enterprise", "description": "For hospitals & clinic chains", "days": 30, "max_doctors": 100, "max_staff": 250, "monthly_price": 5999, "discount_3m_pct": 10, "discount_1y_pct": 10},
+}
+
+
+async def _ensure_default_plans(db_session: AsyncSession) -> List[SubscriptionPlanConfig]:
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    existing = (await db_session.execute(select(SubscriptionPlanConfig))).scalars().all()
+    if not existing:
+        for key, cfg in PLAN_DEFAULTS.items():
+            db_session.add(SubscriptionPlanConfig(
+                plan_key=key,
+                display_name=cfg["display_name"],
+                description=cfg["description"],
+                monthly_price=cfg["monthly_price"],
+                max_doctors=cfg["max_doctors"],
+                max_staff=cfg["max_staff"],
+                trial_days=cfg["days"],
+                discount_3m_pct=cfg["discount_3m_pct"],
+                discount_1y_pct=cfg["discount_1y_pct"],
+                is_active=True,
+            ))
+        await db_session.commit()
+        existing = (await db_session.execute(select(SubscriptionPlanConfig))).scalars().all()
+    order = {"TRIAL": 0, "BASIC": 1, "PRO": 2, "ENTERPRISE": 3}
+    return sorted(existing, key=lambda p: order.get(p.plan_key, 99))
+
+
+async def _record_audit_log(
+    actor: AdminUser,
+    action: str,
+    entity_type: str,
+    entity_id: Optional[str] = None,
+    details: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+) -> None:
+    try:
+        from app.core.database import AsyncSessionLocal
+        async with AsyncSessionLocal() as a_sess:
+            if is_postgres():
+                await a_sess.execute(text("SET search_path TO public;"))
+            a_sess.add(AuditLog(
+                actor_username=actor.username,
+                actor_role=actor.role,
+                tenant_id=tenant_id if tenant_id is not None else actor.tenant_id,
+                action=action,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                details=details,
+            ))
+            await a_sess.commit()
+    except Exception as e:
+        logger.debug(f"Audit log skipped: {e}")
 
 
 @router.get("/stats")
@@ -107,9 +181,26 @@ async def create_tenant(
     db_session: AsyncSession = Depends(get_db),
     current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
 ):
-    # Provision isolated PostgreSQL schema for this clinic tenant
+    # Provision isolated PostgreSQL schema or local SQLite file for this clinic tenant
     schema_name = payload.schema_name or sanitize_schema_name(f"clinic_{payload.name}")
-    await provision_tenant_schema(schema_name)
+    db_type = (payload.db_type or "POSTGRESQL").strip().upper()
+    if db_type not in ("POSTGRESQL", "SQLITE"):
+        raise HTTPException(status_code=400, detail="db_type must be POSTGRESQL or SQLITE")
+    backup_freq = (payload.backup_frequency or "NONE").strip().upper()
+    if backup_freq not in ("NONE", "DAILY", "WEEKLY", "MONTHLY"):
+        raise HTTPException(status_code=400, detail="backup_frequency must be NONE, DAILY, WEEKLY, or MONTHLY")
+
+    sqlite_path: Optional[str] = None
+    if db_type == "SQLITE":
+        sqlite_path = resolve_tenant_sqlite_path(schema_name, payload.sqlite_db_path)
+        await provision_tenant_sqlite(sqlite_path)
+    else:
+        await provision_tenant_schema(schema_name)
+
+    plan_key = (payload.subscription_plan or "TRIAL").upper()
+    plan_cfg = PLAN_DEFAULTS.get(plan_key, PLAN_DEFAULTS["TRIAL"])
+    sub_days = payload.subscription_days or plan_cfg["days"]
+    now_utc = datetime.now(timezone.utc)
 
     tenant = Tenant(
         name=payload.name,
@@ -117,7 +208,17 @@ async def create_tenant(
         owner_name=payload.owner_name,
         owner_phone=payload.owner_phone,
         owner_email=payload.owner_email,
-        status=payload.status
+        status=payload.status,
+        db_type=db_type,
+        sqlite_db_path=sqlite_path,
+        backup_frequency=backup_freq,
+        subscription_plan=plan_key,
+        subscription_status="ACTIVE" if payload.status == "ACTIVE" else "SUSPENDED",
+        subscription_start_date=now_utc,
+        subscription_end_date=now_utc + timedelta(days=sub_days),
+        max_doctors=plan_cfg["max_doctors"],
+        max_staff=plan_cfg["max_staff"],
+        monthly_price=plan_cfg["monthly_price"],
     )
     db_session.add(tenant)
     await db_session.flush()
@@ -127,31 +228,84 @@ async def create_tenant(
     except Exception:
         pass
 
-    # 1. Automatically provision initial clinic profile inside the new tenant schema
+    # 1. Automatically provision initial clinic profile inside the new tenant DB
     clinic_id = f"clinic_{tenant.id[:8]}"
     clinic = Clinic(
         id=clinic_id,
         tenant_id=tenant.id,
         name=payload.name,
-        address="Suite 101, Medical Health Center",
-        phone=payload.owner_phone or "+91 98765 00000",
+        address="Main Facility Address",
+        phone=payload.owner_phone or "",
         timezone="Asia/Kolkata",
         consultation_hours="Monday - Saturday: 9:00 AM - 1:00 PM, 4:00 PM - 7:30 PM (Sundays Closed)"
     )
 
-    # 2. Determine initial Clinic Admin (Doctor / Tenant Admin) credentials
-    raw_username = (payload.admin_username or "").strip()
-    if not raw_username:
-        if payload.owner_email:
-            raw_username = payload.owner_email.split("@")[0].lower()
-        else:
-            raw_username = schema_name.replace("clinic_", "") + "_admin"
+    # 2. Determine initial Clinic Admin credentials
+    if payload.owner_email and "@" in payload.owner_email:
+        base_username = payload.owner_email.split("@")[0].strip().lower()
+    else:
+        base_username = schema_name.replace("clinic_", "") + "_admin"
+
+    raw_username = base_username
+    existing_u = (await db_session.execute(
+        select(AdminUser.id).where(AdminUser.username == raw_username)
+    )).scalar_one_or_none()
+    if existing_u:
+        raw_username = f"{base_username}_{tenant.id[:4]}"
 
     raw_password = (payload.admin_password or "clinic123").strip()
     hashed_pwd = get_password_hash(raw_password)
     admin_fullname = payload.owner_name or f"{payload.name} Admin"
 
-    if is_postgres():
+    if db_type == "SQLITE":
+        import uuid
+        clinic_admin_id = str(uuid.uuid4())
+        clinic_perms = get_default_permissions("CLINIC_ADMIN")
+        async with open_tenant_session(schema_name, "SQLITE", sqlite_path) as sq_sess:
+            sq_sess.add(clinic)
+            sq_sess.add(AdminUser(
+                id=clinic_admin_id,
+                username=raw_username,
+                hashed_password=hashed_pwd,
+                full_name=admin_fullname,
+                role="CLINIC_ADMIN",
+                tenant_id=tenant.id,
+                clinic_id=clinic.id,
+                permissions=clinic_perms,
+                is_active=True,
+            ))
+            await sq_sess.commit()
+
+        if is_postgres():
+            await db_session.execute(text("SET search_path TO public;"))
+            await db_session.execute(text("""
+                INSERT INTO public.admin_users
+                (id, username, hashed_password, full_name, role, tenant_id, clinic_id, permissions, is_active, created_at, updated_at)
+                VALUES (:id, :u, :p, :fn, 'CLINIC_ADMIN', :tid, :cid, CAST(:perms AS json), TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                ON CONFLICT (username) DO NOTHING;
+            """), {
+                "id": clinic_admin_id,
+                "u": raw_username,
+                "p": hashed_pwd,
+                "fn": admin_fullname,
+                "tid": tenant.id,
+                "cid": clinic.id,
+                "perms": json.dumps(clinic_perms),
+            })
+        else:
+            db_session.add(AdminUser(
+                id=clinic_admin_id,
+                username=raw_username,
+                hashed_password=hashed_pwd,
+                full_name=admin_fullname,
+                role="CLINIC_ADMIN",
+                tenant_id=tenant.id,
+                clinic_id=clinic.id,
+                permissions=clinic_perms,
+                is_active=True,
+            ))
+        await db_session.commit()
+    elif is_postgres():
         # Insert clinic into tenant schema
         await db_session.execute(text(f'SET search_path TO "{schema_name}", public;'))
         db_session.add(clinic)
@@ -177,18 +331,12 @@ async def create_tenant(
             "perms": clinic_perms
         })
 
-        # Also insert into public.admin_users for login resolution
+        # Also insert into public.admin_users for login resolution (never overwrite existing users)
         await db_session.execute(text("""
             INSERT INTO public.admin_users 
             (id, username, hashed_password, full_name, role, tenant_id, clinic_id, permissions, is_active, created_at, updated_at)
             VALUES (:id, :u, :p, :fn, 'CLINIC_ADMIN', :tid, :cid, CAST(:perms AS json), TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-            ON CONFLICT (username) DO UPDATE SET
-                tenant_id = EXCLUDED.tenant_id,
-                clinic_id = EXCLUDED.clinic_id,
-                role = EXCLUDED.role,
-                permissions = EXCLUDED.permissions,
-                hashed_password = EXCLUDED.hashed_password,
-                updated_at = CURRENT_TIMESTAMP;
+            ON CONFLICT (username) DO NOTHING;
         """), {
             "id": clinic_admin_id,
             "u": raw_username,
@@ -214,7 +362,6 @@ async def create_tenant(
         await db_session.commit()
 
     logger.info(f"Clinic Tenant '{tenant.name}' provisioned with schema '{schema_name}' and Clinic Admin '{raw_username}' by '{current_user.username}'")
-    tenant.admin_username = raw_username
     return tenant
 
 
@@ -253,6 +400,61 @@ async def update_tenant(
         tenant.owner_email = payload.owner_email
     if payload.status is not None:
         tenant.status = payload.status
+    if payload.backup_frequency is not None:
+        bf = payload.backup_frequency.strip().upper()
+        if bf not in ("NONE", "DAILY", "WEEKLY", "MONTHLY"):
+            raise HTTPException(status_code=400, detail="backup_frequency must be NONE, DAILY, WEEKLY, or MONTHLY")
+        tenant.backup_frequency = bf
+
+    async def _sync_tenant_clinic_profile(target_db_type: str, target_sqlite: Optional[str]) -> None:
+        if payload.name is None and payload.owner_phone is None:
+            return
+        try:
+            from app.core.database import open_tenant_session
+            async with open_tenant_session(tenant.schema_name, target_db_type, target_sqlite) as t_sess:
+                c_row = (await t_sess.execute(select(Clinic).limit(1))).scalar_one_or_none()
+                if c_row:
+                    if payload.name is not None:
+                        c_row.name = payload.name
+                    if payload.owner_phone is not None:
+                        c_row.phone = payload.owner_phone
+                    await t_sess.commit()
+        except Exception as sync_err:
+            logger.warning(f"Failed to sync clinic profile into {target_db_type} for '{tenant.schema_name}': {sync_err}")
+
+    current_db = (tenant.db_type or "POSTGRESQL").upper()
+    current_sqlite = tenant.sqlite_db_path
+    db_is_changing = False
+    if payload.db_type is not None:
+        target_db = payload.db_type.strip().upper()
+        if target_db not in ("POSTGRESQL", "SQLITE"):
+            raise HTTPException(status_code=400, detail="db_type must be POSTGRESQL or SQLITE")
+        db_is_changing = target_db != current_db or (
+            target_db == "SQLITE" and bool(payload.sqlite_db_path) and payload.sqlite_db_path != current_sqlite
+        )
+
+    if not db_is_changing or payload.migrate_data:
+        await _sync_tenant_clinic_profile(current_db, current_sqlite)
+
+    sync_summary = ""
+    if payload.db_type is not None and db_is_changing:
+        if payload.migrate_data:
+            from app.services.backup_service import migrate_tenant_database
+            migrated_target, sync_counts = await migrate_tenant_database(tenant, target_db, payload.sqlite_db_path)
+            logger.info(f"Tenant '{tenant.name}' DB switched with sync -> {target_db}: {sync_counts}")
+            sync_summary = f", synced={sync_counts}"
+        else:
+            if target_db == "SQLITE":
+                migrated_target = resolve_tenant_sqlite_path(tenant.schema_name, payload.sqlite_db_path)
+                await provision_tenant_sqlite(migrated_target)
+            else:
+                await provision_tenant_schema(tenant.schema_name)
+                migrated_target = tenant.schema_name
+            sync_summary = ", sync=skipped"
+        tenant.db_type = target_db
+        tenant.sqlite_db_path = migrated_target if target_db == "SQLITE" else None
+        if not payload.migrate_data:
+            await _sync_tenant_clinic_profile(target_db, tenant.sqlite_db_path)
 
     await db_session.flush()
     await db_session.commit()
@@ -260,7 +462,587 @@ async def update_tenant(
         await db_session.refresh(tenant)
     except Exception:
         pass
+    await _record_audit_log(
+        current_user,
+        "TENANT_UPDATED",
+        "tenant",
+        tenant.id,
+        f"Updated clinic '{tenant.name}' (db={tenant.db_type}, backup={tenant.backup_frequency}{sync_summary})",
+        tenant_id=tenant.id,
+    )
     return tenant
+
+
+@router.get("/tenants/{tenant_id}/db-compare")
+async def compare_tenant_db_data(
+    tenant_id: str,
+    target_db_type: str,
+    sqlite_db_path: Optional[str] = None,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    target_db = (target_db_type or "").strip().upper()
+    if target_db not in ("POSTGRESQL", "SQLITE"):
+        raise HTTPException(status_code=400, detail="target_db_type must be POSTGRESQL or SQLITE")
+
+    stmt = select(Tenant).where(Tenant.id == tenant_id)
+    tenant = (await db_session.execute(stmt)).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+
+    from app.services.backup_service import compare_tenant_databases
+    return await compare_tenant_databases(tenant, target_db, sqlite_db_path)
+
+
+# -----------------------------------------------------------------------------
+# Tenant Excel Backup Endpoints (SUPER_ADMIN only)
+# -----------------------------------------------------------------------------
+@router.get("/tenants/{tenant_id}/backup/download")
+async def download_tenant_excel_backup(
+    tenant_id: str,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    import io
+    from app.services.backup_service import export_tenant_excel_bytes
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    tenant = (await db_session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+
+    xlsx_bytes, filename = await export_tenant_excel_bytes(tenant)
+    tenant.last_backup_at = datetime.now(timezone.utc)
+    tenant.last_backup_file = filename
+    await db_session.commit()
+    await _record_audit_log(current_user, "TENANT_BACKUP_DOWNLOADED", "tenant", tenant.id, f"Downloaded Excel backup {filename}", tenant_id=tenant.id)
+
+    return StreamingResponse(
+        io.BytesIO(xlsx_bytes),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/tenants/{tenant_id}/backup/run")
+async def trigger_tenant_backup(
+    tenant_id: str,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    from app.services.backup_service import run_tenant_backup_to_disk
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    tenant = (await db_session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+
+    meta = await run_tenant_backup_to_disk(tenant, db_session=db_session)
+    await _record_audit_log(current_user, "TENANT_BACKUP_CREATED", "tenant", tenant.id, f"Saved Excel backup {meta['filename']}", tenant_id=tenant.id)
+    return meta
+
+
+@router.get("/tenants/{tenant_id}/backups")
+async def get_tenant_backups(
+    tenant_id: str,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    from app.services.backup_service import list_tenant_backups
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    tenant = (await db_session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    return list_tenant_backups(tenant.schema_name)
+
+
+@router.get("/tenants/{tenant_id}/backups/{filename}")
+async def download_saved_tenant_backup(
+    tenant_id: str,
+    filename: str,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    import os
+    from app.services.backup_service import get_tenant_backup_dir
+    if "/" in filename or "\\" in filename or ".." in filename or not filename.endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Invalid backup filename")
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    tenant = (await db_session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+
+    full_path = os.path.join(get_tenant_backup_dir(tenant.schema_name), filename)
+    if not os.path.isfile(full_path):
+        raise HTTPException(status_code=404, detail="Backup file not found")
+    return FileResponse(
+        full_path,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=filename,
+    )
+
+
+# -----------------------------------------------------------------------------
+# Subscription Management (SUPER_ADMIN only)
+# -----------------------------------------------------------------------------
+@router.get("/subscriptions", response_model=List[SubscriptionOut])
+async def list_subscriptions(
+    status_filter: Optional[str] = Query(None, description="ACTIVE, INACTIVE, EXPIRED, SUSPENDED"),
+    plan: Optional[str] = Query(None, description="TRIAL, BASIC, PRO, ENTERPRISE"),
+    search: Optional[str] = Query(None),
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    stmt = select(Tenant).order_by(Tenant.created_at.desc())
+    tenants = (await db_session.execute(stmt)).scalars().all()
+    now_utc = datetime.now(timezone.utc)
+    results: List[Dict[str, Any]] = []
+
+    for t in tenants:
+        sub_status = (getattr(t, "subscription_status", None) or ("ACTIVE" if t.status == "ACTIVE" else "SUSPENDED")).upper()
+        end_dt = getattr(t, "subscription_end_date", None)
+        days_remaining: Optional[int] = None
+        if end_dt is not None:
+            end_aware = end_dt if end_dt.tzinfo else end_dt.replace(tzinfo=timezone.utc)
+            days_remaining = (end_aware - now_utc).days
+            if end_aware < now_utc and sub_status == "ACTIVE":
+                sub_status = "EXPIRED"
+
+        sub_plan = (getattr(t, "subscription_plan", None) or "TRIAL").upper()
+        if status_filter and status_filter != "ALL" and sub_status != status_filter.upper():
+            continue
+        if plan and plan != "ALL" and sub_plan != plan.upper():
+            continue
+        if search:
+            q = search.lower().strip()
+            if not any(q in (val or "").lower() for val in [t.name, t.owner_name, t.owner_email, t.schema_name]):
+                continue
+
+        # Count active staff in public.admin_users
+        staff_count = await db_session.scalar(
+            select(func.count(AdminUser.id)).where(
+                and_(AdminUser.tenant_id == t.id, AdminUser.is_active == True)
+            )
+        ) or 0
+
+        # Count active doctors in tenant schema
+        doctors_count = 0
+        try:
+            safe_sch = sanitize_schema_name(t.schema_name)
+            if is_postgres():
+                await db_session.execute(text(f'SET search_path TO "{safe_sch}", public;'))
+            doctors_count = await db_session.scalar(
+                select(func.count(Doctor.id)).where(Doctor.is_active == True)
+            ) or 0
+        except Exception:
+            doctors_count = 0
+
+        results.append({
+            "tenant_id": t.id,
+            "clinic_name": t.name,
+            "schema_name": t.schema_name,
+            "owner_name": t.owner_name,
+            "owner_phone": t.owner_phone,
+            "owner_email": t.owner_email,
+            "subscription_plan": sub_plan,
+            "subscription_status": sub_status,
+            "subscription_start_date": getattr(t, "subscription_start_date", None),
+            "subscription_end_date": end_dt,
+            "days_remaining": days_remaining,
+            "max_doctors": getattr(t, "max_doctors", 5) or 5,
+            "max_staff": getattr(t, "max_staff", 10) or 10,
+            "active_doctors_count": doctors_count,
+            "active_staff_count": staff_count,
+            "monthly_price": getattr(t, "monthly_price", 0) or 0,
+            "billing_notes": getattr(t, "billing_notes", None),
+            "created_at": t.created_at,
+            "updated_at": t.updated_at,
+        })
+
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    return results
+
+
+@router.put("/subscriptions/{tenant_id}", response_model=TenantOut)
+async def update_subscription(
+    tenant_id: str,
+    payload: SubscriptionUpdate,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    tenant = (await db_session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Clinic tenant not found")
+
+    if payload.subscription_plan is not None:
+        tenant.subscription_plan = payload.subscription_plan.upper()
+    if payload.subscription_status is not None:
+        new_sub_status = payload.subscription_status.upper()
+        tenant.subscription_status = new_sub_status
+        tenant.status = "ACTIVE" if new_sub_status == "ACTIVE" else "SUSPENDED"
+        tenant.is_active = new_sub_status == "ACTIVE"
+    if payload.subscription_start_date is not None:
+        tenant.subscription_start_date = payload.subscription_start_date
+    if payload.subscription_end_date is not None:
+        tenant.subscription_end_date = payload.subscription_end_date
+    if payload.max_doctors is not None:
+        tenant.max_doctors = payload.max_doctors
+    if payload.max_staff is not None:
+        tenant.max_staff = payload.max_staff
+    if payload.monthly_price is not None:
+        tenant.monthly_price = payload.monthly_price
+    if payload.billing_notes is not None:
+        tenant.billing_notes = payload.billing_notes
+
+    await db_session.commit()
+    await db_session.refresh(tenant)
+    logger.info(f"Subscription updated for clinic '{tenant.name}' ({tenant.subscription_plan}/{tenant.subscription_status}) by '{current_user.username}'")
+    return tenant
+
+
+@router.post("/subscriptions/{tenant_id}/renew", response_model=TenantOut)
+async def renew_subscription(
+    tenant_id: str,
+    payload: SubscriptionRenewRequest,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    tenant = (await db_session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Clinic tenant not found")
+
+    now_utc = datetime.now(timezone.utc)
+    base_dt = now_utc
+    if tenant.subscription_end_date:
+        existing_end = tenant.subscription_end_date if tenant.subscription_end_date.tzinfo else tenant.subscription_end_date.replace(tzinfo=timezone.utc)
+        if existing_end > now_utc:
+            base_dt = existing_end
+
+    if payload.subscription_plan:
+        plan_key = payload.subscription_plan.upper()
+        tenant.subscription_plan = plan_key
+        plans_list = await _ensure_default_plans(db_session)
+        matched_plan = next((p for p in plans_list if p.plan_key == plan_key), None)
+        if matched_plan:
+            tenant.max_doctors = matched_plan.max_doctors
+            tenant.max_staff = matched_plan.max_staff
+            tenant.monthly_price = matched_plan.monthly_price
+        elif plan_key in PLAN_DEFAULTS:
+            tenant.max_doctors = PLAN_DEFAULTS[plan_key]["max_doctors"]
+            tenant.max_staff = PLAN_DEFAULTS[plan_key]["max_staff"]
+            tenant.monthly_price = PLAN_DEFAULTS[plan_key]["monthly_price"]
+
+    if not tenant.subscription_start_date:
+        tenant.subscription_start_date = now_utc
+    tenant.subscription_end_date = base_dt + timedelta(days=payload.days)
+    tenant.subscription_status = "ACTIVE"
+    tenant.status = "ACTIVE"
+    tenant.is_active = True
+
+    await db_session.commit()
+    await db_session.refresh(tenant)
+    await _record_audit_log(
+        current_user,
+        "SUBSCRIPTION_RENEWED",
+        "tenant",
+        tenant.id,
+        f"Renewed +{payload.days}d ({tenant.subscription_plan}) until {tenant.subscription_end_date.date()}",
+        tenant_id=tenant.id,
+    )
+    logger.info(f"Subscription renewed +{payload.days}d for clinic '{tenant.name}' until {tenant.subscription_end_date.date()} by '{current_user.username}'")
+    return tenant
+
+
+# -----------------------------------------------------------------------------
+# Clinic Self-Service Billing & Invoices (CLINIC_ADMIN)
+# -----------------------------------------------------------------------------
+@router.get("/billing/me", response_model=BillingSummaryOut)
+async def get_my_billing(
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    tenant = None
+    if current_user.tenant_id:
+        tenant = (await db_session.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))).scalar_one_or_none()
+    if not tenant and current_user.role == "SUPER_ADMIN":
+        tenant = (await db_session.execute(select(Tenant).order_by(Tenant.created_at.asc()).limit(1))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="No clinic subscription found for this account.")
+
+    now_utc = datetime.now(timezone.utc)
+    days_remaining: Optional[int] = None
+    sub_status = (tenant.subscription_status or "ACTIVE").upper()
+    if tenant.subscription_end_date:
+        end_aware = tenant.subscription_end_date if tenant.subscription_end_date.tzinfo else tenant.subscription_end_date.replace(tzinfo=timezone.utc)
+        days_remaining = (end_aware - now_utc).days
+        if end_aware < now_utc and sub_status == "ACTIVE":
+            sub_status = "EXPIRED"
+
+    staff_count = await db_session.scalar(
+        select(func.count(AdminUser.id)).where(and_(AdminUser.tenant_id == tenant.id, AdminUser.is_active == True))
+    ) or 0
+
+    doctors_count = 0
+    try:
+        safe_sch = sanitize_schema_name(tenant.schema_name)
+        if is_postgres():
+            await db_session.execute(text(f'SET search_path TO "{safe_sch}", public;'))
+        doctors_count = await db_session.scalar(select(func.count(Doctor.id)).where(Doctor.is_active == True)) or 0
+    except Exception:
+        doctors_count = 0
+
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    invoices = (await db_session.execute(
+        select(SubscriptionInvoice)
+        .where(SubscriptionInvoice.tenant_id == tenant.id)
+        .order_by(SubscriptionInvoice.created_at.desc())
+        .limit(50)
+    )).scalars().all()
+
+    return {
+        "tenant_id": tenant.id,
+        "clinic_name": tenant.name,
+        "subscription_plan": (tenant.subscription_plan or "TRIAL").upper(),
+        "subscription_status": sub_status,
+        "subscription_start_date": tenant.subscription_start_date,
+        "subscription_end_date": tenant.subscription_end_date,
+        "days_remaining": days_remaining,
+        "max_doctors": tenant.max_doctors or 5,
+        "max_staff": tenant.max_staff or 10,
+        "active_doctors_count": doctors_count,
+        "active_staff_count": staff_count,
+        "monthly_price": tenant.monthly_price or 0,
+        "invoices": invoices,
+    }
+
+
+@router.post("/billing/upgrade", response_model=SubscriptionInvoiceOut, status_code=status.HTTP_201_CREATED)
+async def upgrade_my_subscription(
+    payload: BillingUpgradeRequest,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"]))
+):
+    import uuid
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    tenant = None
+    if current_user.tenant_id:
+        tenant = (await db_session.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Clinic tenant not found")
+
+    plan_key = payload.subscription_plan.strip().upper()
+    if plan_key not in ("BASIC", "PRO", "ENTERPRISE"):
+        raise HTTPException(status_code=400, detail="Invalid plan. Choose BASIC, PRO, or ENTERPRISE.")
+
+    plans_list = await _ensure_default_plans(db_session)
+    plan_obj = next((p for p in plans_list if p.plan_key == plan_key), None)
+    if not plan_obj or not plan_obj.is_active:
+        raise HTTPException(status_code=400, detail="Selected plan is not available.")
+
+    now_utc = datetime.now(timezone.utc)
+    base_dt = now_utc
+    if tenant.subscription_end_date:
+        existing_end = tenant.subscription_end_date if tenant.subscription_end_date.tzinfo else tenant.subscription_end_date.replace(tzinfo=timezone.utc)
+        if existing_end > now_utc:
+            base_dt = existing_end
+
+    duration_days = 365 if payload.months == 12 else (90 if payload.months == 3 else 30 * payload.months)
+    period_end = base_dt + timedelta(days=duration_days)
+    base_amount = plan_obj.monthly_price * payload.months
+    discount_pct = plan_obj.discount_3m_pct if payload.months == 3 else (plan_obj.discount_1y_pct if payload.months == 12 else 0)
+    total_amount = round(base_amount * (100 - max(0, min(90, discount_pct))) / 100)
+
+    tenant.subscription_plan = plan_key
+    tenant.subscription_status = "ACTIVE"
+    tenant.status = "ACTIVE"
+    tenant.is_active = True
+    if not tenant.subscription_start_date:
+        tenant.subscription_start_date = now_utc
+    tenant.subscription_end_date = period_end
+    tenant.max_doctors = plan_obj.max_doctors
+    tenant.max_staff = plan_obj.max_staff
+    tenant.monthly_price = plan_obj.monthly_price
+
+    inv_num = f"INV-{now_utc.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+    invoice = SubscriptionInvoice(
+        tenant_id=tenant.id,
+        clinic_name=tenant.name,
+        invoice_number=inv_num,
+        plan=plan_key,
+        amount=total_amount,
+        currency="INR",
+        status="PAID",
+        payment_method=payload.payment_method,
+        payment_reference=payload.payment_reference or f"TXN-{uuid.uuid4().hex[:8].upper()}",
+        period_start=base_dt,
+        period_end=period_end,
+    )
+    db_session.add(invoice)
+    await db_session.commit()
+    await db_session.refresh(invoice)
+
+    await _record_audit_log(
+        current_user,
+        "BILLING_PLAN_UPGRADED",
+        "subscription_invoice",
+        invoice.id,
+        f"Upgraded to {plan_key} for {payload.months} month(s), amount INR {total_amount} ({inv_num})",
+        tenant_id=tenant.id,
+    )
+    return invoice
+
+
+# -----------------------------------------------------------------------------
+# Subscription Plans & Pricing Configuration (SUPER_ADMIN configures, CLINIC_ADMIN reads)
+# -----------------------------------------------------------------------------
+@router.get("/subscription-plans", response_model=List[SubscriptionPlanConfigOut])
+async def list_subscription_plans(
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"]))
+):
+    plans = await _ensure_default_plans(db_session)
+    if current_user.role != "SUPER_ADMIN":
+        return [p for p in plans if p.is_active]
+    return plans
+
+
+@router.put("/subscription-plans/{plan_key}", response_model=SubscriptionPlanConfigOut)
+async def update_subscription_plan(
+    plan_key: str,
+    payload: SubscriptionPlanConfigUpdate,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    await _ensure_default_plans(db_session)
+    key_upper = plan_key.strip().upper()
+    plan = (await db_session.execute(
+        select(SubscriptionPlanConfig).where(SubscriptionPlanConfig.plan_key == key_upper)
+    )).scalar_one_or_none()
+    if not plan:
+        raise HTTPException(status_code=404, detail=f"Subscription plan '{key_upper}' not found")
+
+    if payload.display_name is not None:
+        plan.display_name = payload.display_name.strip()
+    if payload.description is not None:
+        plan.description = payload.description.strip() or None
+    if payload.monthly_price is not None:
+        plan.monthly_price = payload.monthly_price
+    if payload.max_doctors is not None:
+        plan.max_doctors = payload.max_doctors
+    if payload.max_staff is not None:
+        plan.max_staff = payload.max_staff
+    if payload.trial_days is not None:
+        plan.trial_days = payload.trial_days
+    if payload.discount_3m_pct is not None:
+        plan.discount_3m_pct = payload.discount_3m_pct
+    if payload.discount_1y_pct is not None:
+        plan.discount_1y_pct = payload.discount_1y_pct
+    if payload.is_active is not None:
+        plan.is_active = payload.is_active
+
+    await db_session.commit()
+    await db_session.refresh(plan)
+    await _record_audit_log(
+        current_user,
+        "PLAN_CONFIG_UPDATED",
+        "subscription_plan",
+        plan.id,
+        f"Updated {plan.plan_key}: ₹{plan.monthly_price}/mo, 3M={plan.discount_3m_pct}% off, 1Y={plan.discount_1y_pct}% off, max_docs={plan.max_doctors}, max_staff={plan.max_staff}",
+    )
+    return plan
+
+
+# -----------------------------------------------------------------------------
+# Audit Logs (SUPER_ADMIN only)
+# -----------------------------------------------------------------------------
+@router.get("/audit-logs", response_model=List[AuditLogOut])
+async def list_audit_logs(
+    response: Response,
+    search: Optional[str] = Query(None),
+    action: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+
+    stmt = select(AuditLog)
+    conditions = []
+    if search and search.strip():
+        q = f"%{search.strip()}%"
+        conditions.append(or_(
+            AuditLog.actor_username.ilike(q),
+            AuditLog.action.ilike(q),
+            AuditLog.entity_type.ilike(q),
+            AuditLog.details.ilike(q),
+        ))
+    if action and action != "ALL":
+        conditions.append(AuditLog.action == action.strip().upper())
+
+    if conditions:
+        stmt = stmt.where(and_(*conditions))
+
+    total_count = await db_session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    response.headers["X-Total-Count"] = str(total_count)
+
+    stmt = stmt.order_by(desc(AuditLog.created_at)).offset((page - 1) * page_size).limit(page_size)
+    return (await db_session.execute(stmt)).scalars().all()
+
+
+# -----------------------------------------------------------------------------
+# Public Enquiries Management (SUPER_ADMIN only)
+# -----------------------------------------------------------------------------
+@router.get("/enquiries", response_model=List[EnquiryOut])
+async def list_enquiries(
+    status_filter: Optional[str] = Query(None),
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    stmt = select(Enquiry)
+    if status_filter and status_filter != "ALL":
+        stmt = stmt.where(Enquiry.status == status_filter.strip().upper())
+    stmt = stmt.order_by(desc(Enquiry.created_at))
+    return (await db_session.execute(stmt)).scalars().all()
+
+
+@router.patch("/enquiries/{enquiry_id}", response_model=EnquiryOut)
+async def update_enquiry_status(
+    enquiry_id: str,
+    status_val: str = Query(..., alias="status"),
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    enq = (await db_session.execute(select(Enquiry).where(Enquiry.id == enquiry_id))).scalar_one_or_none()
+    if not enq:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+    enq.status = status_val.strip().upper()
+    await db_session.commit()
+    await db_session.refresh(enq)
+    return enq
 
 
 # -----------------------------------------------------------------------------
@@ -365,6 +1147,20 @@ async def create_user(
     if existing:
         raise HTTPException(status_code=400, detail="Username already exists")
 
+    # Enforce tenant subscription max_staff limit
+    target_tenant_id = payload.tenant_id or current_user.tenant_id
+    if target_tenant_id and current_user.role != "SUPER_ADMIN":
+        t_row = (await db_session.execute(select(Tenant).where(Tenant.id == target_tenant_id))).scalar_one_or_none()
+        if t_row and getattr(t_row, "max_staff", None):
+            curr_staff = await db_session.scalar(
+                select(func.count(AdminUser.id)).where(and_(AdminUser.tenant_id == target_tenant_id, AdminUser.is_active == True))
+            ) or 0
+            if curr_staff >= t_row.max_staff:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Subscription limit reached: your {t_row.subscription_plan} plan allows up to {t_row.max_staff} active staff accounts."
+                )
+
     # Use custom screen permissions if provided, or role default
     assigned_permissions = payload.permissions or get_default_permissions(payload.role)
 
@@ -384,33 +1180,40 @@ async def create_user(
     db_session.add(new_user)
     await db_session.commit()
 
-    # Persist user in clinic's dedicated tenant schema as well
-    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if is_postgres() and tenant_schema:
+    # Persist user in the target user's dedicated tenant schema (not current_user's)
+    tenant_schema = None
+    if new_user.tenant_id:
+        t_schema_row = (await db_session.execute(
+            select(Tenant.schema_name).where(Tenant.id == new_user.tenant_id)
+        )).scalar_one_or_none()
+        if t_schema_row:
+            tenant_schema = sanitize_schema_name(t_schema_row)
+    if not tenant_schema:
+        tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    if tenant_schema and tenant_schema != "public":
         try:
-            await db_session.execute(text(f"""
-                INSERT INTO "{tenant_schema}".admin_users (id, username, hashed_password, full_name, role, tenant_id, clinic_id, permissions, is_active, created_at, updated_at)
-                VALUES (:id, :username, :pwd, :name, :role, :tid, :cid, CAST(:perms AS json), :active, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                ON CONFLICT (id) DO UPDATE SET 
-                    full_name = EXCLUDED.full_name,
-                    role = EXCLUDED.role,
-                    permissions = EXCLUDED.permissions,
-                    is_active = EXCLUDED.is_active,
-                    updated_at = CURRENT_TIMESTAMP;
-            """), {
-                "id": new_user.id,
-                "username": new_user.username,
-                "pwd": new_user.hashed_password,
-                "name": new_user.full_name,
-                "role": new_user.role,
-                "tid": new_user.tenant_id,
-                "cid": new_user.clinic_id,
-                "perms": json.dumps(new_user.permissions) if new_user.permissions else None,
-                "active": new_user.is_active
-            })
-            await db_session.commit()
+            async with open_session_for_schema(tenant_schema) as t_sess:
+                existing_tu = await t_sess.get(AdminUser, new_user.id)
+                if existing_tu:
+                    existing_tu.full_name = new_user.full_name
+                    existing_tu.role = new_user.role
+                    existing_tu.permissions = new_user.permissions
+                    existing_tu.is_active = new_user.is_active
+                else:
+                    t_sess.add(AdminUser(
+                        id=new_user.id,
+                        username=new_user.username,
+                        hashed_password=new_user.hashed_password,
+                        full_name=new_user.full_name,
+                        role=new_user.role,
+                        tenant_id=new_user.tenant_id,
+                        clinic_id=new_user.clinic_id,
+                        permissions=new_user.permissions,
+                        is_active=new_user.is_active,
+                    ))
+                await t_sess.commit()
         except Exception as e:
-            logger.warning(f"Failed to persist user in tenant schema '{tenant_schema}': {e}")
+            logger.warning(f"Failed to persist user in tenant DB '{tenant_schema}': {e}")
 
     logger.info(f"User '{new_user.username}' (role: {new_user.role}) created and stored in tenant schema '{tenant_schema}'.")
     return new_user
@@ -441,8 +1244,10 @@ async def update_user(
         user.permissions = payload.permissions
     if payload.is_active is not None:
         user.is_active = payload.is_active
-    if payload.password is not None and len(payload.password) >= 6:
-        user.hashed_password = get_password_hash(payload.password)
+    if payload.password is not None and payload.password.strip():
+        if len(payload.password.strip()) < 6:
+            raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+        user.hashed_password = get_password_hash(payload.password.strip())
 
     await db_session.flush()
     await db_session.commit()
@@ -451,22 +1256,27 @@ async def update_user(
     except Exception:
         pass
 
-    # Sync updates to tenant schema table
-    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if is_postgres() and tenant_schema:
+    # Sync updates (including password) to the target user's tenant schema
+    tenant_schema = None
+    if user.tenant_id:
+        t_schema_row = (await db_session.execute(
+            select(Tenant.schema_name).where(Tenant.id == user.tenant_id)
+        )).scalar_one_or_none()
+        if t_schema_row:
+            tenant_schema = sanitize_schema_name(t_schema_row)
+    if not tenant_schema:
+        tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    if tenant_schema and tenant_schema != "public":
         try:
-            await db_session.execute(text(f"""
-                UPDATE "{tenant_schema}".admin_users 
-                SET full_name = :name, role = :role, permissions = :perms, is_active = :active, updated_at = CURRENT_TIMESTAMP
-                WHERE id = :id;
-            """), {
-                "id": user.id,
-                "name": user.full_name,
-                "role": user.role,
-                "perms": json.dumps(user.permissions) if user.permissions else None,
-                "active": user.is_active
-            })
-            await db_session.commit()
+            async with open_session_for_schema(tenant_schema) as t_sess:
+                tu = await t_sess.get(AdminUser, user.id)
+                if tu:
+                    tu.full_name = user.full_name
+                    tu.role = user.role
+                    tu.permissions = user.permissions
+                    tu.is_active = user.is_active
+                    tu.hashed_password = user.hashed_password
+                    await t_sess.commit()
         except Exception:
             pass
 
@@ -555,45 +1365,32 @@ async def delete_user(
 @router.get("/clinics", response_model=List[ClinicOut])
 async def list_clinics(
     db_session: AsyncSession = Depends(get_db),
-    current_user: Optional[AdminUser] = Depends(get_optional_admin)
+    current_user: AdminUser = Depends(get_current_admin)
 ):
-    clinics = []
-    if is_postgres():
-        if current_user and current_user.tenant_id:
-            tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-            await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
-            stmt = select(Clinic)
-            clinics = (await db_session.execute(stmt)).scalars().all()
+    clinics: List[Clinic] = []
+    if current_user.tenant_id or current_user.role != "SUPER_ADMIN":
+        tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+        try:
+            async with open_session_for_schema(tenant_schema) as t_sess:
+                clinics = (await t_sess.execute(select(Clinic))).scalars().all()
+        except Exception:
+            clinics = []
 
-        if not clinics:
-            # Query active tenant schemas to aggregate clinics
-            try:
-                res = await db_session.execute(text("SELECT schema_name FROM public.tenants WHERE status='ACTIVE' ORDER BY created_at ASC;"))
-                active_schemas = res.scalars().all()
-                for s_name in active_schemas:
-                    try:
-                        safe_s = sanitize_schema_name(s_name)
-                        await db_session.execute(text(f'SET search_path TO "{safe_s}", public;'))
-                        c_res = await db_session.execute(select(Clinic))
-                        for c in c_res.scalars().all():
+    if not clinics and current_user.role == "SUPER_ADMIN":
+        try:
+            if is_postgres():
+                await db_session.execute(text("SET search_path TO public;"))
+            res = await db_session.execute(select(Tenant.schema_name).where(Tenant.status == "ACTIVE").order_by(Tenant.created_at.asc()))
+            for s_name in res.scalars().all():
+                try:
+                    async with open_session_for_schema(s_name) as t_sess:
+                        for c in (await t_sess.execute(select(Clinic))).scalars().all():
                             if not any(existing.id == c.id for existing in clinics):
                                 clinics.append(c)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-
-        if not clinics:
-            # Fallback to public schema
-            try:
-                await db_session.execute(text('SET search_path TO public;'))
-                stmt = select(Clinic)
-                clinics = (await db_session.execute(stmt)).scalars().all()
-            except Exception:
-                pass
-    else:
-        stmt = select(Clinic)
-        clinics = (await db_session.execute(stmt)).scalars().all()
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     return clinics
 
@@ -602,44 +1399,32 @@ async def list_clinics(
 async def get_clinic(
     clinic_id: str,
     db_session: AsyncSession = Depends(get_db),
-    current_user: Optional[AdminUser] = Depends(get_optional_admin)
+    current_user: AdminUser = Depends(get_current_admin)
 ):
     clinic = None
-    if is_postgres():
-        if current_user and current_user.tenant_id:
-            tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-            await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
-            stmt = select(Clinic).where(Clinic.id == clinic_id)
-            clinic = (await db_session.execute(stmt)).scalar_one_or_none()
+    if current_user.tenant_id or current_user.role != "SUPER_ADMIN":
+        tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+        try:
+            async with open_session_for_schema(tenant_schema) as t_sess:
+                clinic = (await t_sess.execute(select(Clinic).where(Clinic.id == clinic_id))).scalar_one_or_none()
+        except Exception:
+            clinic = None
 
-        if not clinic:
-            # Search across active tenant schemas
-            try:
-                res = await db_session.execute(text("SELECT schema_name FROM public.tenants WHERE status='ACTIVE' ORDER BY created_at ASC;"))
-                active_schemas = res.scalars().all()
-                for s_name in active_schemas:
-                    try:
-                        safe_s = sanitize_schema_name(s_name)
-                        await db_session.execute(text(f'SET search_path TO "{safe_s}", public;'))
-                        stmt = select(Clinic).where(Clinic.id == clinic_id)
-                        clinic = (await db_session.execute(stmt)).scalar_one_or_none()
+    if not clinic and current_user.role == "SUPER_ADMIN":
+        try:
+            if is_postgres():
+                await db_session.execute(text("SET search_path TO public;"))
+            res = await db_session.execute(select(Tenant.schema_name).where(Tenant.status == "ACTIVE").order_by(Tenant.created_at.asc()))
+            for s_name in res.scalars().all():
+                try:
+                    async with open_session_for_schema(s_name) as t_sess:
+                        clinic = (await t_sess.execute(select(Clinic).where(Clinic.id == clinic_id))).scalar_one_or_none()
                         if clinic:
                             break
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-
-        if not clinic:
-            try:
-                await db_session.execute(text('SET search_path TO public;'))
-                stmt = select(Clinic).where(Clinic.id == clinic_id)
-                clinic = (await db_session.execute(stmt)).scalar_one_or_none()
-            except Exception:
-                pass
-    else:
-        stmt = select(Clinic).where(Clinic.id == clinic_id)
-        clinic = (await db_session.execute(stmt)).scalar_one_or_none()
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     if not clinic:
         raise HTTPException(status_code=404, detail="Clinic not found")
@@ -652,31 +1437,26 @@ async def create_clinic(
     db_session: AsyncSession = Depends(get_db),
     current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
 ):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
     stmt_t = select(Tenant).where(Tenant.id == payload.tenant_id)
     tenant = (await db_session.execute(stmt_t)).scalar_one_or_none()
     tenant_schema = tenant.schema_name if tenant and getattr(tenant, "schema_name", None) else "public"
 
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
-
-    clinic = Clinic(
-        tenant_id=payload.tenant_id,
-        name=payload.name,
-        address=payload.address,
-        phone=payload.phone,
-        timezone=payload.timezone,
-        consultation_hours=payload.consultation_hours
-    )
-    db_session.add(clinic)
-    await db_session.flush()
-    await db_session.commit()
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
-    try:
-        await db_session.refresh(clinic)
-    except Exception:
-        pass
-    return clinic
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        clinic = Clinic(
+            tenant_id=payload.tenant_id,
+            name=payload.name,
+            address=payload.address,
+            phone=payload.phone,
+            timezone=payload.timezone,
+            consultation_hours=payload.consultation_hours
+        )
+        t_sess.add(clinic)
+        await t_sess.flush()
+        await t_sess.refresh(clinic)
+        await t_sess.commit()
+        return clinic
 
 
 @router.put("/clinics/{clinic_id}", response_model=ClinicOut)
@@ -686,42 +1466,31 @@ async def update_clinic(
     db_session: AsyncSession = Depends(get_db),
     current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"]))
 ):
-    tenant_schema = "public"
-    if is_postgres():
-        tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
+    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        clinic = (await t_sess.execute(select(Clinic).where(Clinic.id == clinic_id))).scalar_one_or_none()
+        if not clinic:
+            raise HTTPException(status_code=404, detail="Clinic not found")
+        if current_user.role != "SUPER_ADMIN" and current_user.tenant_id and clinic.tenant_id and clinic.tenant_id != current_user.tenant_id:
+            raise HTTPException(status_code=403, detail="Cannot edit clinic from another tenant")
 
-    stmt = select(Clinic).where(Clinic.id == clinic_id)
-    clinic = (await db_session.execute(stmt)).scalar_one_or_none()
-    if not clinic and is_postgres():
-        await db_session.execute(text('SET search_path TO public;'))
-        clinic = (await db_session.execute(stmt)).scalar_one_or_none()
+        if payload.name is not None:
+            clinic.name = payload.name
+        if payload.address is not None:
+            clinic.address = payload.address
+        if payload.phone is not None:
+            clinic.phone = payload.phone
+        if payload.timezone is not None:
+            clinic.timezone = payload.timezone
+        if payload.consultation_hours is not None:
+            clinic.consultation_hours = payload.consultation_hours
+        if payload.whatsapp_phone_number_id is not None:
+            clinic.whatsapp_phone_number_id = payload.whatsapp_phone_number_id
 
-    if not clinic:
-        raise HTTPException(status_code=404, detail="Clinic not found")
-
-    if payload.name is not None:
-        clinic.name = payload.name
-    if payload.address is not None:
-        clinic.address = payload.address
-    if payload.phone is not None:
-        clinic.phone = payload.phone
-    if payload.timezone is not None:
-        clinic.timezone = payload.timezone
-    if payload.consultation_hours is not None:
-        clinic.consultation_hours = payload.consultation_hours
-    if payload.whatsapp_phone_number_id is not None:
-        clinic.whatsapp_phone_number_id = payload.whatsapp_phone_number_id
-
-    await db_session.flush()
-    await db_session.commit()
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
-    try:
-        await db_session.refresh(clinic)
-    except Exception:
-        pass
-    return clinic
+        await t_sess.flush()
+        await t_sess.refresh(clinic)
+        await t_sess.commit()
+        return clinic
 
 
 # -----------------------------------------------------------------------------
@@ -757,17 +1526,19 @@ async def resolve_schema_for_clinic(clinic_id: str, db_session: AsyncSession) ->
 async def find_doctor_and_schema(
     doctor_id: str,
     db_session: AsyncSession,
-    preferred_schema: Optional[str] = None
+    preferred_schema: Optional[str] = None,
+    allow_all_schemas: bool = False
 ) -> Tuple[Optional[Doctor], str]:
     """
-    Locates a doctor by ID across tenant schemas safely using PostgreSQL savepoints.
+    Locates a doctor by ID within the preferred tenant schema (or across all active
+    tenant schemas when allow_all_schemas=True for Super Admin) using PostgreSQL savepoints.
     Leaves search_path set to the schema where the doctor was found.
     """
     schemas_to_try: List[str] = []
     if preferred_schema and preferred_schema != "public":
         schemas_to_try.append(sanitize_schema_name(preferred_schema))
 
-    if is_postgres():
+    if allow_all_schemas and is_postgres():
         try:
             t_res = await db_session.execute(text("SELECT schema_name FROM public.tenants WHERE status='ACTIVE' ORDER BY created_at ASC;"))
             for (s_name,) in t_res.fetchall():
@@ -783,11 +1554,9 @@ async def find_doctor_and_schema(
     stmt = select(Doctor).where(Doctor.id == doctor_id)
 
     for s_name in schemas_to_try:
-        if is_postgres():
-            await db_session.execute(text(f'SET search_path TO "{s_name}", public;'))
         try:
-            async with db_session.begin_nested():
-                res = await db_session.execute(stmt)
+            async with open_session_for_schema(s_name) as t_sess:
+                res = await t_sess.execute(stmt)
                 doc = res.scalar_one_or_none()
                 if doc:
                     return doc, s_name
@@ -877,19 +1646,15 @@ async def list_doctors(
     total_count = 0
 
     for s_name in schemas_to_check:
-        if is_postgres():
-            await db_session.execute(text(f'SET search_path TO "{s_name}", public;'))
         try:
-            async with db_session.begin_nested():
-                # Count total matching records in this schema
+            async with open_session_for_schema(s_name) as t_sess:
                 count_stmt = select(func.count(Doctor.id))
                 if conditions:
                     count_stmt = count_stmt.where(and_(*conditions))
-                c_res = await db_session.execute(count_stmt)
+                c_res = await t_sess.execute(count_stmt)
                 schema_count = c_res.scalar_one_or_none() or 0
                 total_count += schema_count
 
-                # Query data slice
                 data_stmt = select(Doctor)
                 if conditions:
                     data_stmt = data_stmt.where(and_(*conditions))
@@ -899,7 +1664,7 @@ async def list_doctors(
                 if calc_offset is not None:
                     data_stmt = data_stmt.offset(calc_offset)
 
-                res = await db_session.execute(data_stmt)
+                res = await t_sess.execute(data_stmt)
                 for d in res.scalars().all():
                     if not any(existing.id == d.id for existing in doctors):
                         doctors.append(d)
@@ -910,6 +1675,58 @@ async def list_doctors(
     return doctors
 
 
+def _normalize_doctor_name(name: str) -> str:
+    cleaned = " ".join((name or "").strip().lower().split())
+    if cleaned.startswith("dr. "):
+        cleaned = cleaned[4:].strip()
+    elif cleaned.startswith("dr "):
+        cleaned = cleaned[3:].strip()
+    return cleaned
+
+
+@router.get("/doctors/check-duplicate")
+async def check_doctor_duplicate(
+    name: str,
+    clinic_id: Optional[str] = None,
+    exclude_id: Optional[str] = None,
+    current_user: AdminUser = Depends(require_permission("doctors", "view")),
+    db_session: AsyncSession = Depends(get_db)
+):
+    norm_target = _normalize_doctor_name(name)
+    if not norm_target:
+        return {"exists": False, "matches": []}
+
+    target_schema = None
+    if clinic_id:
+        target_schema = await resolve_schema_for_clinic(clinic_id, db_session)
+    if not target_schema:
+        target_schema = await resolve_user_tenant_schema(current_user, db_session)
+
+    safe_target = sanitize_schema_name(target_schema)
+    matches = []
+    try:
+        async with open_session_for_schema(safe_target) as t_sess:
+            stmt = select(Doctor)
+            if clinic_id:
+                stmt = stmt.where(Doctor.clinic_id == clinic_id)
+            rows = (await t_sess.execute(stmt)).scalars().all()
+            for d in rows:
+                if exclude_id and d.id == exclude_id:
+                    continue
+                if _normalize_doctor_name(d.name) == norm_target:
+                    matches.append({
+                        "id": d.id,
+                        "name": d.name,
+                        "specialty": d.specialty,
+                        "clinic_id": d.clinic_id,
+                        "is_active": d.is_active,
+                    })
+    except Exception:
+        pass
+
+    return {"exists": len(matches) > 0, "matches": matches}
+
+
 @router.get("/doctors/{doctor_id}", response_model=DoctorOut)
 async def get_doctor(
     doctor_id: str,
@@ -917,7 +1734,12 @@ async def get_doctor(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    doctor, matched_schema = await find_doctor_and_schema(doctor_id, db_session, preferred_schema=tenant_schema)
+    doctor, matched_schema = await find_doctor_and_schema(
+        doctor_id,
+        db_session,
+        preferred_schema=tenant_schema,
+        allow_all_schemas=(current_user.role == "SUPER_ADMIN")
+    )
     if not doctor:
         raise HTTPException(status_code=404, detail="Doctor not found")
     return doctor
@@ -936,39 +1758,69 @@ async def create_doctor(
         target_schema = await resolve_user_tenant_schema(current_user, db_session)
 
     safe_target = sanitize_schema_name(target_schema)
-    await provision_tenant_schema(safe_target)
+    target_db_type, target_sqlite_path = await get_tenant_db_meta(safe_target)
+    if target_db_type == "SQLITE":
+        await provision_tenant_sqlite(resolve_tenant_sqlite_path(safe_target, target_sqlite_path))
+    else:
+        await provision_tenant_schema(safe_target)
 
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{safe_target}", public;'))
+    # Enforce tenant subscription max_doctors limit
+    if current_user.role != "SUPER_ADMIN":
+        if is_postgres():
+            await db_session.execute(text("SET search_path TO public;"))
+        t_stmt = select(Tenant).where(Tenant.id == current_user.tenant_id) if current_user.tenant_id else select(Tenant).where(Tenant.schema_name == safe_target)
+        t_row = (await db_session.execute(t_stmt)).scalar_one_or_none()
+        if t_row and getattr(t_row, "max_doctors", None):
+            async with open_session_for_schema(safe_target) as t_sess:
+                curr_docs = await t_sess.scalar(
+                    select(func.count(Doctor.id)).where(Doctor.is_active == True)
+                ) or 0
+            if curr_docs >= t_row.max_doctors:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Subscription limit reached: your {t_row.subscription_plan} plan allows up to {t_row.max_doctors} active doctors."
+                )
 
-    clinic_id = payload.clinic_id or current_user.clinic_id
-    if not clinic_id:
-        c_res = await db_session.execute(select(Clinic.id).limit(1))
-        clinic_id = c_res.scalar_one_or_none() or f"clinic_{safe_target}"
+    async with open_session_for_schema(safe_target) as t_sess:
+        clinic_id = payload.clinic_id or current_user.clinic_id
+        if not clinic_id:
+            c_res = await t_sess.execute(select(Clinic.id).limit(1))
+            clinic_id = c_res.scalar_one_or_none() or f"clinic_{safe_target}"
 
-    specialty_val = payload.specialty
-    if payload.specialties:
-        specialty_val = ", ".join([s.strip() for s in payload.specialties if s.strip()])
-    if not specialty_val:
-        specialty_val = "General Physician"
+        norm_target = _normalize_doctor_name(payload.name)
+        if norm_target and not payload.confirm_duplicate:
+            existing_docs = (await t_sess.execute(
+                select(Doctor).where(Doctor.clinic_id == clinic_id)
+            )).scalars().all()
+            dup = next((d for d in existing_docs if _normalize_doctor_name(d.name) == norm_target), None)
+            if dup:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"You are trying to create a doctor with the same name ('{dup.name}' already exists). Please confirm to create anyway."
+                )
 
-    doctor = Doctor(
-        clinic_id=clinic_id,
-        name=payload.name,
-        specialty=specialty_val,
-        available_days=payload.available_days or "Mon,Tue,Wed,Thu,Fri,Sat",
-        morning_slots=payload.morning_slots.strip() if payload.morning_slots and payload.morning_slots.strip() else "09:00 AM,09:30 AM,10:00 AM,10:30 AM,11:00 AM,11:30 AM,12:00 PM,12:30 PM",
-        evening_slots=payload.evening_slots.strip() if payload.evening_slots and payload.evening_slots.strip() else "04:00 PM,04:30 PM,05:00 PM,05:30 PM,06:00 PM,06:30 PM,07:00 PM",
-        slot_duration_minutes=payload.slot_duration_minutes or 15,
-        is_active=payload.is_active if payload.is_active is not None else True
-    )
-    db_session.add(doctor)
-    await db_session.flush()
-    await db_session.commit()
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{safe_target}", public;'))
-    await db_session.refresh(doctor)
-    return doctor
+        specialty_val = payload.specialty
+        if payload.specialties:
+            specialty_val = ", ".join([s.strip() for s in payload.specialties if s.strip()])
+        if not specialty_val:
+            specialty_val = "General Physician"
+
+        doctor = Doctor(
+            clinic_id=clinic_id,
+            name=payload.name,
+            specialty=specialty_val,
+            available_days=payload.available_days or "Mon,Tue,Wed,Thu,Fri,Sat",
+            leave_dates=payload.leave_dates.strip() if payload.leave_dates else None,
+            morning_slots=payload.morning_slots.strip() if payload.morning_slots and payload.morning_slots.strip() else "09:00 AM,09:30 AM,10:00 AM,10:30 AM,11:00 AM,11:30 AM,12:00 PM,12:30 PM",
+            evening_slots=payload.evening_slots.strip() if payload.evening_slots and payload.evening_slots.strip() else "04:00 PM,04:30 PM,05:00 PM,05:30 PM,06:00 PM,06:30 PM,07:00 PM",
+            slot_duration_minutes=payload.slot_duration_minutes or 15,
+            is_active=payload.is_active if payload.is_active is not None else True
+        )
+        t_sess.add(doctor)
+        await t_sess.flush()
+        await t_sess.refresh(doctor)
+        await t_sess.commit()
+        return doctor
 
 
 @router.put("/doctors/{doctor_id}", response_model=DoctorOut)
@@ -979,37 +1831,44 @@ async def update_doctor(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    doctor, matched_schema = await find_doctor_and_schema(doctor_id, db_session, preferred_schema=tenant_schema)
+    found_doc, matched_schema = await find_doctor_and_schema(
+        doctor_id,
+        db_session,
+        preferred_schema=tenant_schema,
+        allow_all_schemas=(current_user.role == "SUPER_ADMIN")
+    )
 
-    if not doctor:
+    if not found_doc:
         raise HTTPException(status_code=404, detail="Doctor not found")
 
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{matched_schema}", public;'))
+    async with open_session_for_schema(matched_schema) as t_sess:
+        doctor = (await t_sess.execute(select(Doctor).where(Doctor.id == doctor_id))).scalar_one_or_none()
+        if not doctor:
+            raise HTTPException(status_code=404, detail="Doctor not found")
 
-    if payload.name is not None:
-        doctor.name = payload.name
-    if payload.specialties is not None:
-        doctor.specialty = ", ".join([s.strip() for s in payload.specialties if s.strip()])
-    elif payload.specialty is not None:
-        doctor.specialty = payload.specialty
-    if payload.available_days is not None:
-        doctor.available_days = payload.available_days
-    if payload.morning_slots is not None:
-        doctor.morning_slots = payload.morning_slots
-    if payload.evening_slots is not None:
-        doctor.evening_slots = payload.evening_slots
-    if payload.slot_duration_minutes is not None:
-        doctor.slot_duration_minutes = payload.slot_duration_minutes
-    if payload.is_active is not None:
-        doctor.is_active = payload.is_active
+        if payload.name is not None:
+            doctor.name = payload.name
+        if payload.specialties is not None:
+            doctor.specialty = ", ".join([s.strip() for s in payload.specialties if s.strip()])
+        elif payload.specialty is not None:
+            doctor.specialty = payload.specialty
+        if payload.available_days is not None:
+            doctor.available_days = payload.available_days
+        if payload.leave_dates is not None:
+            doctor.leave_dates = payload.leave_dates.strip() or None
+        if payload.morning_slots is not None:
+            doctor.morning_slots = payload.morning_slots
+        if payload.evening_slots is not None:
+            doctor.evening_slots = payload.evening_slots
+        if payload.slot_duration_minutes is not None:
+            doctor.slot_duration_minutes = payload.slot_duration_minutes
+        if payload.is_active is not None:
+            doctor.is_active = payload.is_active
 
-    await db_session.flush()
-    await db_session.commit()
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{matched_schema}", public;'))
-    await db_session.refresh(doctor)
-    return doctor
+        await t_sess.flush()
+        await t_sess.refresh(doctor)
+        await t_sess.commit()
+        return doctor
 
 
 @router.patch("/doctors/{doctor_id}/status", response_model=DoctorOut)
@@ -1020,21 +1879,26 @@ async def toggle_doctor_status(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    doctor, matched_schema = await find_doctor_and_schema(doctor_id, db_session, preferred_schema=tenant_schema)
+    found_doc, matched_schema = await find_doctor_and_schema(
+        doctor_id,
+        db_session,
+        preferred_schema=tenant_schema,
+        allow_all_schemas=(current_user.role == "SUPER_ADMIN")
+    )
 
-    if not doctor:
+    if not found_doc:
         raise HTTPException(status_code=404, detail="Doctor not found")
 
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{matched_schema}", public;'))
+    async with open_session_for_schema(matched_schema) as t_sess:
+        doctor = (await t_sess.execute(select(Doctor).where(Doctor.id == doctor_id))).scalar_one_or_none()
+        if not doctor:
+            raise HTTPException(status_code=404, detail="Doctor not found")
 
-    doctor.is_active = payload.is_active
-    await db_session.flush()
-    await db_session.commit()
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{matched_schema}", public;'))
-    await db_session.refresh(doctor)
-    return doctor
+        doctor.is_active = payload.is_active
+        await t_sess.flush()
+        await t_sess.refresh(doctor)
+        await t_sess.commit()
+        return doctor
 
 
 @router.delete("/doctors/{doctor_id}", status_code=status.HTTP_200_OK)
@@ -1044,16 +1908,22 @@ async def delete_doctor(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    doctor, matched_schema = await find_doctor_and_schema(doctor_id, db_session, preferred_schema=tenant_schema)
+    found_doc, matched_schema = await find_doctor_and_schema(
+        doctor_id,
+        db_session,
+        preferred_schema=tenant_schema,
+        allow_all_schemas=(current_user.role == "SUPER_ADMIN")
+    )
 
-    if not doctor:
+    if not found_doc:
         raise HTTPException(status_code=404, detail="Doctor not found")
 
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{matched_schema}", public;'))
-
-    await db_session.delete(doctor)
-    await db_session.commit()
+    async with open_session_for_schema(matched_schema) as t_sess:
+        doctor = (await t_sess.execute(select(Doctor).where(Doctor.id == doctor_id))).scalar_one_or_none()
+        if not doctor:
+            raise HTTPException(status_code=404, detail="Doctor not found")
+        await t_sess.delete(doctor)
+        await t_sess.commit()
     return {"message": "Doctor deleted successfully", "id": doctor_id}
 
 
@@ -1084,6 +1954,8 @@ async def list_patients(
         await db_session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
 
     conditions = []
+    if not is_postgres() and current_user.role != "SUPER_ADMIN" and current_user.tenant_id:
+        conditions.append(Patient.tenant_id == current_user.tenant_id)
     if search:
         s = f"%{search}%"
         conditions.append(or_(Patient.full_name.ilike(s), Patient.mobile_number.ilike(s), Patient.email.ilike(s)))
@@ -1112,54 +1984,27 @@ async def list_patients(
         calc_offset = offset or 0
 
     try:
-        # Count total
-        count_stmt = select(func.count(Patient.id))
-        if conditions:
-            count_stmt = count_stmt.where(and_(*conditions))
-        c_res = await db_session.execute(count_stmt)
-        total_count = c_res.scalar_one_or_none() or 0
-        response.headers["X-Total-Count"] = str(total_count)
+        async with open_session_for_schema(safe_schema) as t_sess:
+            count_stmt = select(func.count(Patient.id))
+            if conditions:
+                count_stmt = count_stmt.where(and_(*conditions))
+            c_res = await t_sess.execute(count_stmt)
+            total_count = c_res.scalar_one_or_none() or 0
+            response.headers["X-Total-Count"] = str(total_count)
 
-        stmt = select(Patient)
-        if conditions:
-            stmt = stmt.where(and_(*conditions))
-        stmt = stmt.order_by(order_clause)
-        if calc_limit is not None:
-            stmt = stmt.limit(calc_limit)
-        if calc_offset is not None:
-            stmt = stmt.offset(calc_offset)
+            stmt = select(Patient)
+            if conditions:
+                stmt = stmt.where(and_(*conditions))
+            stmt = stmt.order_by(order_clause)
+            if calc_limit is not None:
+                stmt = stmt.limit(calc_limit)
+            if calc_offset is not None:
+                stmt = stmt.offset(calc_offset)
 
-        result = await db_session.execute(stmt)
-        return result.scalars().all()
+            result = await t_sess.execute(stmt)
+            return result.scalars().all()
     except Exception as e:
-        logger.warning(f"Error reading patients in schema '{safe_schema}': {e}. Falling back to public.")
-        if is_postgres():
-            try:
-                await db_session.rollback()
-                await db_session.execute(text('SET search_path TO public;'))
-
-                count_stmt = select(func.count(Patient.id))
-                if conditions:
-                    count_stmt = count_stmt.where(and_(*conditions))
-                c_res = await db_session.execute(count_stmt)
-                total_count = c_res.scalar_one_or_none() or 0
-                response.headers["X-Total-Count"] = str(total_count)
-
-                stmt = select(Patient)
-                if conditions:
-                    stmt = stmt.where(and_(*conditions))
-                stmt = stmt.order_by(order_clause)
-                if calc_limit is not None:
-                    stmt = stmt.limit(calc_limit)
-                if calc_offset is not None:
-                    stmt = stmt.offset(calc_offset)
-
-                res = await db_session.execute(stmt)
-                return res.scalars().all()
-            except Exception as e2:
-                logger.error(f"Fallback patient query failed: {e2}")
-                response.headers["X-Total-Count"] = "0"
-                return []
+        logger.warning(f"Error reading patients in schema '{safe_schema}': {e}")
         response.headers["X-Total-Count"] = "0"
         return []
 
@@ -1171,14 +2016,14 @@ async def get_patient(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
-
-    stmt = select(Patient).where(Patient.id == patient_id)
-    patient = (await db_session.execute(stmt)).scalar_one_or_none()
-    if not patient:
-        raise HTTPException(status_code=404, detail="Patient not found")
-    return patient
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        stmt = select(Patient).where(Patient.id == patient_id)
+        if not is_postgres() and current_user.role != "SUPER_ADMIN" and current_user.tenant_id:
+            stmt = stmt.where(Patient.tenant_id == current_user.tenant_id)
+        patient = (await t_sess.execute(stmt)).scalar_one_or_none()
+        if not patient:
+            raise HTTPException(status_code=404, detail="Patient not found")
+        return patient
 
 
 @router.post("/patients", response_model=PatientOut, status_code=status.HTTP_201_CREATED)
@@ -1188,29 +2033,23 @@ async def create_patient(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
-
-    patient = Patient(
-        full_name=payload.full_name.strip(),
-        mobile_number=payload.mobile_number.strip(),
-        email=payload.email.strip() if payload.email else None,
-        gender=payload.gender,
-        age=payload.age,
-        address=payload.address.strip() if payload.address else None,
-        status=payload.status,
-        is_active=payload.is_active
-    )
-    db_session.add(patient)
-    await db_session.flush()
-    await db_session.commit()
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
-    try:
-        await db_session.refresh(patient)
-    except Exception:
-        pass
-    return patient
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        patient = Patient(
+            tenant_id=current_user.tenant_id,
+            full_name=payload.full_name.strip(),
+            mobile_number=payload.mobile_number.strip(),
+            email=payload.email.strip() if payload.email else None,
+            gender=payload.gender,
+            age=payload.age,
+            address=payload.address.strip() if payload.address else None,
+            status=payload.status,
+            is_active=payload.is_active
+        )
+        t_sess.add(patient)
+        await t_sess.flush()
+        await t_sess.refresh(patient)
+        await t_sess.commit()
+        return patient
 
 
 @router.put("/patients/{patient_id}", response_model=PatientOut)
@@ -1221,40 +2060,35 @@ async def update_patient(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        stmt = select(Patient).where(Patient.id == patient_id)
+        if not is_postgres() and current_user.role != "SUPER_ADMIN" and current_user.tenant_id:
+            stmt = stmt.where(Patient.tenant_id == current_user.tenant_id)
+        patient = (await t_sess.execute(stmt)).scalar_one_or_none()
+        if not patient:
+            raise HTTPException(status_code=404, detail="Patient not found")
 
-    stmt = select(Patient).where(Patient.id == patient_id)
-    patient = (await db_session.execute(stmt)).scalar_one_or_none()
-    if not patient:
-        raise HTTPException(status_code=404, detail="Patient not found")
+        if payload.full_name is not None:
+            patient.full_name = payload.full_name.strip()
+        if payload.mobile_number is not None:
+            patient.mobile_number = payload.mobile_number.strip()
+        if payload.email is not None:
+            patient.email = payload.email.strip() if payload.email else None
+        if payload.gender is not None:
+            patient.gender = payload.gender
+        if payload.age is not None:
+            patient.age = payload.age
+        if payload.address is not None:
+            patient.address = payload.address.strip() if payload.address else None
+        if payload.status is not None:
+            patient.status = payload.status
+        if payload.is_active is not None:
+            patient.is_active = payload.is_active
 
-    if payload.full_name is not None:
-        patient.full_name = payload.full_name.strip()
-    if payload.mobile_number is not None:
-        patient.mobile_number = payload.mobile_number.strip()
-    if payload.email is not None:
-        patient.email = payload.email.strip() if payload.email else None
-    if payload.gender is not None:
-        patient.gender = payload.gender
-    if payload.age is not None:
-        patient.age = payload.age
-    if payload.address is not None:
-        patient.address = payload.address.strip() if payload.address else None
-    if payload.status is not None:
-        patient.status = payload.status
-    if payload.is_active is not None:
-        patient.is_active = payload.is_active
-
-    await db_session.flush()
-    await db_session.commit()
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
-    try:
-        await db_session.refresh(patient)
-    except Exception:
-        pass
-    return patient
+        await t_sess.flush()
+        await t_sess.refresh(patient)
+        await t_sess.commit()
+        return patient
 
 
 @router.patch("/patients/{patient_id}/status", response_model=PatientOut)
@@ -1265,25 +2099,20 @@ async def toggle_patient_status(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        stmt = select(Patient).where(Patient.id == patient_id)
+        if not is_postgres() and current_user.role != "SUPER_ADMIN" and current_user.tenant_id:
+            stmt = stmt.where(Patient.tenant_id == current_user.tenant_id)
+        patient = (await t_sess.execute(stmt)).scalar_one_or_none()
+        if not patient:
+            raise HTTPException(status_code=404, detail="Patient not found")
 
-    stmt = select(Patient).where(Patient.id == patient_id)
-    patient = (await db_session.execute(stmt)).scalar_one_or_none()
-    if not patient:
-        raise HTTPException(status_code=404, detail="Patient not found")
-
-    patient.is_active = payload.is_active
-    patient.status = "ACTIVE" if payload.is_active else "INACTIVE"
-    await db_session.flush()
-    await db_session.commit()
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
-    try:
-        await db_session.refresh(patient)
-    except Exception:
-        pass
-    return patient
+        patient.is_active = payload.is_active
+        patient.status = "ACTIVE" if payload.is_active else "INACTIVE"
+        await t_sess.flush()
+        await t_sess.refresh(patient)
+        await t_sess.commit()
+        return patient
 
 
 @router.delete("/patients/{patient_id}", status_code=status.HTTP_200_OK)
@@ -1293,16 +2122,16 @@ async def delete_patient(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        stmt = select(Patient).where(Patient.id == patient_id)
+        if not is_postgres() and current_user.role != "SUPER_ADMIN" and current_user.tenant_id:
+            stmt = stmt.where(Patient.tenant_id == current_user.tenant_id)
+        patient = (await t_sess.execute(stmt)).scalar_one_or_none()
+        if not patient:
+            raise HTTPException(status_code=404, detail="Patient not found")
 
-    stmt = select(Patient).where(Patient.id == patient_id)
-    patient = (await db_session.execute(stmt)).scalar_one_or_none()
-    if not patient:
-        raise HTTPException(status_code=404, detail="Patient not found")
-
-    await db_session.delete(patient)
-    await db_session.commit()
+        await t_sess.delete(patient)
+        await t_sess.commit()
     return {"message": "Patient deleted successfully", "id": patient_id}
 
 
@@ -1315,106 +2144,92 @@ async def get_whatsapp_config(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        clinic = (await t_sess.execute(select(Clinic).limit(1))).scalar_one_or_none()
+        if not clinic:
+            raise HTTPException(status_code=404, detail="Clinic profile not found")
 
-    stmt = select(Clinic).limit(1)
-    clinic = (await db_session.execute(stmt)).scalar_one_or_none()
-    if not clinic:
-        raise HTTPException(status_code=404, detail="Clinic profile not found")
+        default_bot_config = {
+            "enable_doctor_selection": True,
+            "default_doctor_id": None,
+            "welcome_message": f"Hello! 👋 Welcome to *{clinic.name}*. Please let us know which doctor or specialization you wish to consult.",
+            "reminder_lead_time_minutes": 60,
+            "enable_ai_bot": True
+        }
 
-    default_bot_config = {
-        "enable_doctor_selection": True,
-        "default_doctor_id": None,
-        "welcome_message": f"Hello! 👋 Welcome to *{clinic.name}*. Please let us know which doctor or specialization you wish to consult.",
-        "reminder_lead_time_minutes": 60,
-        "enable_ai_bot": True
-    }
+        eff_phone_id = (clinic.whatsapp_phone_number_id or "").strip() or (settings.WHATSAPP_PHONE_NUMBER_ID or "").strip()
+        eff_waba_id = (clinic.whatsapp_business_account_id or "").strip() or (settings.WHATSAPP_BUSINESS_ACCOUNT_ID or "").strip()
+        eff_token = (clinic.whatsapp_access_token or "").strip() or (settings.WHATSAPP_ACCESS_TOKEN or "").strip()
+        eff_verify_token = (clinic.whatsapp_verify_token or "").strip() or (settings.WHATSAPP_VERIFY_TOKEN or "siddhi_patient_assistant_verify_token_secure_2026").strip()
 
-    eff_phone_id = (clinic.whatsapp_phone_number_id or "").strip() or (settings.WHATSAPP_PHONE_NUMBER_ID or "").strip()
-    eff_waba_id = (clinic.whatsapp_business_account_id or "").strip() or (settings.WHATSAPP_BUSINESS_ACCOUNT_ID or "").strip()
-    eff_token = (clinic.whatsapp_access_token or "").strip() or (settings.WHATSAPP_ACCESS_TOKEN or "").strip()
-    eff_verify_token = (clinic.whatsapp_verify_token or "").strip() or (settings.WHATSAPP_VERIFY_TOKEN or "siddhi_patient_assistant_verify_token_secure_2026").strip()
+        is_live = bool(eff_phone_id and eff_token and not eff_phone_id.startswith("12345"))
 
-    is_live = bool(eff_phone_id and eff_token and not eff_phone_id.startswith("12345"))
-
-    return WhatsAppConfigOut(
-        clinic_id=clinic.id,
-        clinic_name=clinic.name,
-        whatsapp_phone_number_id=eff_phone_id or None,
-        whatsapp_business_account_id=eff_waba_id or None,
-        whatsapp_access_token=eff_token or None,
-        whatsapp_verify_token=eff_verify_token or None,
-        bot_config=clinic.bot_config or default_bot_config,
-        is_live=is_live
-    )
+        return WhatsAppConfigOut(
+            clinic_id=clinic.id,
+            clinic_name=clinic.name,
+            whatsapp_phone_number_id=eff_phone_id or None,
+            whatsapp_business_account_id=eff_waba_id or None,
+            whatsapp_access_token=eff_token or None,
+            whatsapp_verify_token=eff_verify_token or None,
+            bot_config=clinic.bot_config or default_bot_config,
+            is_live=is_live
+        )
 
 
 @router.post("/whatsapp/config", response_model=WhatsAppConfigOut)
 async def update_whatsapp_config(
     payload: WhatsAppConfigUpdate,
-    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"])),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        clinic = (await t_sess.execute(select(Clinic).limit(1))).scalar_one_or_none()
+        if not clinic:
+            raise HTTPException(status_code=404, detail="Clinic profile not found")
 
-    stmt = select(Clinic).limit(1)
-    clinic = (await db_session.execute(stmt)).scalar_one_or_none()
-    if not clinic:
-        raise HTTPException(status_code=404, detail="Clinic profile not found")
+        if payload.whatsapp_phone_number_id is not None:
+            clinic.whatsapp_phone_number_id = payload.whatsapp_phone_number_id.strip()
+        if payload.whatsapp_business_account_id is not None:
+            clinic.whatsapp_business_account_id = payload.whatsapp_business_account_id.strip()
+        if payload.whatsapp_access_token is not None:
+            clinic.whatsapp_access_token = payload.whatsapp_access_token.strip()
+        if payload.whatsapp_verify_token is not None:
+            clinic.whatsapp_verify_token = payload.whatsapp_verify_token.strip()
+        if payload.bot_config is not None:
+            clinic.bot_config = payload.bot_config
 
-    if payload.whatsapp_phone_number_id is not None:
-        clinic.whatsapp_phone_number_id = payload.whatsapp_phone_number_id.strip()
-    if payload.whatsapp_business_account_id is not None:
-        clinic.whatsapp_business_account_id = payload.whatsapp_business_account_id.strip()
-    if payload.whatsapp_access_token is not None:
-        clinic.whatsapp_access_token = payload.whatsapp_access_token.strip()
-    if payload.whatsapp_verify_token is not None:
-        clinic.whatsapp_verify_token = payload.whatsapp_verify_token.strip()
-    if payload.bot_config is not None:
-        clinic.bot_config = payload.bot_config
+        await t_sess.flush()
+        await t_sess.refresh(clinic)
+        await t_sess.commit()
 
-    await db_session.flush()
-    await db_session.commit()
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
-    try:
-        await db_session.refresh(clinic)
-    except Exception:
-        pass
+        eff_phone_id = (clinic.whatsapp_phone_number_id or "").strip() or (settings.WHATSAPP_PHONE_NUMBER_ID or "").strip()
+        eff_waba_id = (clinic.whatsapp_business_account_id or "").strip() or (settings.WHATSAPP_BUSINESS_ACCOUNT_ID or "").strip()
+        eff_token = (clinic.whatsapp_access_token or "").strip() or (settings.WHATSAPP_ACCESS_TOKEN or "").strip()
+        eff_verify_token = (clinic.whatsapp_verify_token or "").strip() or (settings.WHATSAPP_VERIFY_TOKEN or "siddhi_patient_assistant_verify_token_secure_2026").strip()
+        is_live = bool(eff_phone_id and eff_token and not eff_phone_id.startswith("12345"))
 
-    eff_phone_id = (clinic.whatsapp_phone_number_id or "").strip() or (settings.WHATSAPP_PHONE_NUMBER_ID or "").strip()
-    eff_waba_id = (clinic.whatsapp_business_account_id or "").strip() or (settings.WHATSAPP_BUSINESS_ACCOUNT_ID or "").strip()
-    eff_token = (clinic.whatsapp_access_token or "").strip() or (settings.WHATSAPP_ACCESS_TOKEN or "").strip()
-    eff_verify_token = (clinic.whatsapp_verify_token or "").strip() or (settings.WHATSAPP_VERIFY_TOKEN or "siddhi_patient_assistant_verify_token_secure_2026").strip()
-    is_live = bool(eff_phone_id and eff_token and not eff_phone_id.startswith("12345"))
-
-    return WhatsAppConfigOut(
-        clinic_id=clinic.id,
-        clinic_name=clinic.name,
-        whatsapp_phone_number_id=eff_phone_id or None,
-        whatsapp_business_account_id=eff_waba_id or None,
-        whatsapp_access_token=eff_token or None,
-        whatsapp_verify_token=eff_verify_token or None,
-        bot_config=clinic.bot_config,
-        is_live=is_live
-    )
+        return WhatsAppConfigOut(
+            clinic_id=clinic.id,
+            clinic_name=clinic.name,
+            whatsapp_phone_number_id=eff_phone_id or None,
+            whatsapp_business_account_id=eff_waba_id or None,
+            whatsapp_access_token=eff_token or None,
+            whatsapp_verify_token=eff_verify_token or None,
+            bot_config=clinic.bot_config,
+            is_live=is_live
+        )
 
 
 @router.post("/whatsapp/test")
 async def test_whatsapp_connection(
     payload: WhatsAppTestRequest,
-    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"])),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
-
-    stmt = select(Clinic).limit(1)
-    clinic = (await db_session.execute(stmt)).scalar_one_or_none()
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        clinic = (await t_sess.execute(select(Clinic).limit(1))).scalar_one_or_none()
 
     eff_phone_id = (clinic.whatsapp_phone_number_id if clinic and clinic.whatsapp_phone_number_id else None) or settings.WHATSAPP_PHONE_NUMBER_ID
     eff_token = (clinic.whatsapp_access_token if clinic and clinic.whatsapp_access_token else None) or settings.WHATSAPP_ACCESS_TOKEN
@@ -1426,28 +2241,41 @@ async def test_whatsapp_connection(
     clinic_name = clinic.name if clinic else "Clinic"
     test_msg = (
         f"✅ *WhatsApp API Test Successful!*\n\n"
-        f"Connected to *Siddhi Patient-Doctor Assistant* for *{clinic_name}*.\n"
+        f"Connected to *DPS Software Solutions* for *{clinic_name}*.\n"
         f"• *Authorized Staff:* {current_user.full_name}\n"
         f"• *Timestamp:* {now_str}\n\n"
         f"Your Meta WhatsApp Cloud API credentials are live and ready for patient booking interactions."
     )
 
-    success = await wa_svc.send_text_message(
-        payload.test_mobile_number.strip(),
-        test_msg
-    )
+    if payload.use_template:
+        success = await wa_svc.send_hello_world_template(
+            payload.test_mobile_number.strip()
+        )
+        dispatch_type = "Pre-approved Template ('hello_world')"
+    else:
+        success = await wa_svc.send_text_message(
+            payload.test_mobile_number.strip(),
+            test_msg
+        )
+        dispatch_type = "Standard Text Message"
 
     if success:
         is_simulated = not wa_svc._is_configured()
+        msg_text = (
+            f"Live test {dispatch_type} dispatched successfully via Meta WhatsApp Cloud API!"
+            if not is_simulated else
+            f"Message processed successfully in Simulated/Sandbox mode."
+        )
+        if not is_simulated and not payload.use_template:
+            msg_text += (
+                " NOTE: Free-form text messages require the patient to have messaged the business within the last 24 hours. "
+                "If not received on WhatsApp, send 'Hi' from your mobile phone to the clinic's WhatsApp number to open the 24-hour window, or select the 'hello_world' template option."
+            )
         return {
             "status": "SUCCESS",
             "mobile_number": payload.test_mobile_number,
             "is_live": not is_simulated,
-            "message": (
-                "Live test message dispatched successfully via Meta WhatsApp Cloud API!"
-                if not is_simulated else
-                "Message processed successfully in Simulated/Sandbox mode. To send live WhatsApp messages, configure your Phone Number ID and Permanent Access Token above."
-            )
+            "message": msg_text
         }
     else:
         err_detail = wa_svc.last_error or "Could not dispatch message. Verify Phone Number ID, Access Token, and recipient phone number."
@@ -1457,6 +2285,31 @@ async def test_whatsapp_connection(
             "is_live": False,
             "message": f"Message delivery failed: {err_detail}"
         }
+
+
+@router.post("/whatsapp/subscribe-waba")
+async def subscribe_waba_endpoint(
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"])),
+    db_session: AsyncSession = Depends(get_db)
+):
+    """
+    Subscribes the WhatsApp Business Account (WABA) to the app's webhooks.
+    Required by Meta to receive live inbound messages from patients and delivery status updates.
+    """
+    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    if is_postgres():
+        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
+
+    stmt = select(Clinic).limit(1)
+    clinic = (await db_session.execute(stmt)).scalar_one_or_none()
+
+    eff_waba_id = (clinic.whatsapp_business_account_id if clinic and clinic.whatsapp_business_account_id else None) or settings.WHATSAPP_BUSINESS_ACCOUNT_ID
+    eff_token = (clinic.whatsapp_access_token if clinic and clinic.whatsapp_access_token else None) or settings.WHATSAPP_ACCESS_TOKEN
+
+    from app.services.whatsapp_service import WhatsAppService
+    wa_svc = WhatsAppService(access_token=eff_token)
+    res = await wa_svc.subscribe_waba(waba_id=eff_waba_id, access_token=eff_token)
+    return res
 
 
 # -----------------------------------------------------------------------------
@@ -1650,3 +2503,121 @@ async def delete_specialization(
     await db_session.delete(spec)
     await db_session.commit()
     return {"message": "Specialization deleted successfully", "id": spec_id}
+
+
+# -----------------------------------------------------------------------------
+# Webhook Events Auditing & Debugging Endpoints (SUPER_ADMIN Only)
+# -----------------------------------------------------------------------------
+@router.get("/webhook-events", response_model=List[WebhookEventOut])
+async def list_webhook_events(
+    response: Response,
+    search: Optional[str] = Query(None, description="Search by sender phone, message body, or message id"),
+    status: Optional[str] = Query(None, description="Filter by event status"),
+    event_type: Optional[str] = Query(None, description="Filter by event type"),
+    sort_by: Optional[str] = Query("created_at", description="Field to sort by"),
+    sort_dir: Optional[str] = Query("desc", description="Sort direction (asc or desc)"),
+    page: Optional[int] = Query(1, ge=1),
+    page_size: Optional[int] = Query(10, ge=1, le=100),
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    """
+    Returns server-side paginated, sorted, and filtered incoming webhook events.
+    Restricted strictly to SUPER_ADMIN role.
+    """
+    if is_postgres():
+        await db_session.execute(text('SET search_path TO public;'))
+
+    stmt = select(WebhookEvent)
+
+    # 1. Search filter
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                WebhookEvent.sender_phone.ilike(term),
+                WebhookEvent.message_body.ilike(term),
+                WebhookEvent.message_id.ilike(term),
+                WebhookEvent.event_type.ilike(term),
+                WebhookEvent.status.ilike(term),
+            )
+        )
+
+    # 2. Status filter
+    if status and status.strip():
+        stmt = stmt.where(WebhookEvent.status == status.strip())
+
+    # 3. Event Type filter
+    if event_type and event_type.strip():
+        stmt = stmt.where(WebhookEvent.event_type.ilike(f"%{event_type.strip()}%"))
+
+    # 4. Total Count
+    count_stmt = select(func.count()).select_from(stmt.subquery())
+    total_count = (await db_session.execute(count_stmt)).scalar() or 0
+    response.headers["X-Total-Count"] = str(total_count)
+    response.headers["Access-Control-Expose-Headers"] = "X-Total-Count, x-total-count"
+
+    # 5. Sorting
+    sort_column = getattr(WebhookEvent, sort_by, WebhookEvent.created_at)
+    if sort_dir and sort_dir.lower() == "asc":
+        stmt = stmt.order_by(asc(sort_column))
+    else:
+        stmt = stmt.order_by(desc(sort_column))
+
+    # 6. Pagination
+    eff_page = page or 1
+    eff_size = page_size or 10
+    offset = (eff_page - 1) * eff_size
+    stmt = stmt.offset(offset).limit(eff_size)
+
+    result = await db_session.execute(stmt)
+    events = result.scalars().all()
+    return events
+
+
+@router.get("/webhook-events/{event_id}", response_model=WebhookEventOut)
+async def get_webhook_event(
+    event_id: str,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text('SET search_path TO public;'))
+
+    stmt = select(WebhookEvent).where(WebhookEvent.id == event_id)
+    event = (await db_session.execute(stmt)).scalar_one_or_none()
+    if not event:
+        raise HTTPException(status_code=404, detail="Webhook event not found")
+    return event
+
+
+@router.delete("/webhook-events/{event_id}", status_code=status.HTTP_200_OK)
+async def delete_webhook_event(
+    event_id: str,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text('SET search_path TO public;'))
+
+    stmt = select(WebhookEvent).where(WebhookEvent.id == event_id)
+    event = (await db_session.execute(stmt)).scalar_one_or_none()
+    if not event:
+        raise HTTPException(status_code=404, detail="Webhook event not found")
+
+    await db_session.delete(event)
+    await db_session.commit()
+    return {"message": "Webhook event deleted successfully", "id": event_id}
+
+
+@router.delete("/webhook-events", status_code=status.HTTP_200_OK)
+async def purge_webhook_events(
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+):
+    if is_postgres():
+        await db_session.execute(text('SET search_path TO public;'))
+
+    await db_session.execute(text("DELETE FROM public.webhook_events;"))
+    await db_session.commit()
+    return {"message": "All webhook events purged successfully"}

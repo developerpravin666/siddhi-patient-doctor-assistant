@@ -1,8 +1,15 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Building2, Plus, CheckCircle2, XCircle, Stethoscope, Edit3, Database } from 'lucide-react';
-import { getTenants, updateTenant } from '../api/client';
-import { Tenant } from '../types';
+import { Building2, Plus, CheckCircle2, XCircle, Stethoscope, Edit3, Database, FileSpreadsheet, History, X, Download } from 'lucide-react';
+import {
+  getTenants,
+  updateTenant,
+  downloadTenantExcelBackup,
+  runTenantBackup,
+  getTenantBackups,
+  downloadSavedTenantBackup,
+} from '../api/client';
+import { Tenant, TenantBackupItem } from '../types';
 import { DataTable, ColumnDef } from '../components/DataTable';
 import { useConfirm } from '../context/ConfirmationContext';
 
@@ -19,7 +26,39 @@ export const TenantsManagement: React.FC<{ defaultMode?: 'server' | 'client' }> 
 
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [loading, setLoading] = useState(true);
+  const [backupModalTenant, setBackupModalTenant] = useState<Tenant | null>(null);
+  const [backupItems, setBackupItems] = useState<TenantBackupItem[]>([]);
+  const [loadingBackups, setLoadingBackups] = useState(false);
+  const [runningBackup, setRunningBackup] = useState(false);
   const confirm = useConfirm();
+
+  const openBackupModal = async (tenant: Tenant) => {
+    setBackupModalTenant(tenant);
+    setLoadingBackups(true);
+    try {
+      const list = await getTenantBackups(tenant.id);
+      setBackupItems(list);
+    } catch {
+      setBackupItems([]);
+    } finally {
+      setLoadingBackups(false);
+    }
+  };
+
+  const handleRunServerBackup = async () => {
+    if (!backupModalTenant) return;
+    try {
+      setRunningBackup(true);
+      await runTenantBackup(backupModalTenant.id);
+      const list = await getTenantBackups(backupModalTenant.id);
+      setBackupItems(list);
+      loadTenants();
+    } catch (err) {
+      console.error('Backup failed:', err);
+    } finally {
+      setRunningBackup(false);
+    }
+  };
 
   const loadTenants = useCallback(async (overrides?: {
     search?: string;
@@ -127,7 +166,7 @@ export const TenantsManagement: React.FC<{ defaultMode?: 'server' | 'client' }> 
     },
     {
       key: 'schema_name',
-      header: 'PostgreSQL Schema',
+      header: 'Workspace ID',
       sortable: true,
       sortValue: (t: Tenant) => t.schema_name || '',
       searchValue: (t: Tenant) => t.schema_name || '',
@@ -148,10 +187,10 @@ export const TenantsManagement: React.FC<{ defaultMode?: 'server' | 'client' }> 
         <div>
           <div className="font-semibold text-slate-800 flex items-center gap-1">
             <Stethoscope className="w-3 h-3 text-emerald-600" />
-            <span>{tenant.owner_name || 'Dr. Siddhi Patel'}</span>
+            <span>{tenant.owner_name || 'Not provided'}</span>
           </div>
           <div className="text-slate-400 text-[11px] mt-0.5">
-            {tenant.owner_phone || '+91 98765 00000'}
+            {tenant.owner_phone || '—'}
           </div>
         </div>
       )
@@ -179,8 +218,30 @@ export const TenantsManagement: React.FC<{ defaultMode?: 'server' | 'client' }> 
       )
     },
     {
+      key: 'db_type',
+      header: 'Database & Backup',
+      sortable: false,
+      render: (tenant: Tenant) => (
+        <div className="space-y-0.5 text-[11px]">
+          <span
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold border ${
+              tenant.db_type === 'SQLITE'
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+            }`}
+          >
+            <Database className="w-3 h-3" />
+            {tenant.db_type === 'SQLITE' ? 'SQLite (Local)' : 'PostgreSQL'}
+          </span>
+          <p className="text-[10px] text-slate-500">
+            Backup: <b>{tenant.backup_frequency && tenant.backup_frequency !== 'NONE' ? tenant.backup_frequency : 'Manual'}</b>
+          </p>
+        </div>
+      )
+    },
+    {
       key: 'created_at',
-      header: 'Onboarded',
+      header: 'Created',
       sortable: true,
       sortValue: (t: Tenant) => t.created_at,
       render: (tenant: Tenant) => (
@@ -195,6 +256,23 @@ export const TenantsManagement: React.FC<{ defaultMode?: 'server' | 'client' }> 
       align: 'right',
       render: (tenant: Tenant) => (
         <div className="flex items-center justify-end gap-1.5">
+          <button
+            onClick={() => downloadTenantExcelBackup(tenant.id, tenant.schema_name)}
+            className="px-2 py-1 text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded-lg transition inline-flex items-center gap-1 border border-emerald-200"
+            title="Export all clinic tables to Excel (.xlsx)"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>.xlsx</span>
+          </button>
+
+          <button
+            onClick={() => openBackupModal(tenant)}
+            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg border border-slate-200 transition"
+            title="Backup Schedule & Saved Backups"
+          >
+            <History className="w-3.5 h-3.5" />
+          </button>
+
           <button
             onClick={() => navigate(`/tenants/${tenant.id}/edit`)}
             className="px-2.5 py-1 text-xs font-bold bg-purple-50 text-purple-700 hover:bg-purple-100 rounded-lg transition inline-flex items-center gap-1 border border-purple-200"
@@ -220,23 +298,15 @@ export const TenantsManagement: React.FC<{ defaultMode?: 'server' | 'client' }> 
   ], [navigate, confirm]);
 
   return (
-    <div className="space-y-6">
-      {/* Shared DataTable */}
+    <div className="space-y-3.5">
       <DataTable<Tenant>
-        title={
-          <div className="flex items-center gap-2">
-            <span>Clinic Tenants (Schema-Per-Tenant)</span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800">
-              Super Admin
-            </span>
-          </div>
-        }
-        subtitle="Each clinic operates as an independent tenant with its own dedicated, isolated PostgreSQL schema."
+        title="Clinics"
+        subtitle="Manage registered clinics and account status"
         data={tenants}
         columns={columns}
         keyExtractor={(t) => t.id}
         loading={loading}
-        searchPlaceholder="Search by clinic name, doctor, or schema..."
+        searchPlaceholder="Search by clinic name, doctor, or workspace..."
         mode={gridMode}
         totalCount={totalCount}
         page={page}
@@ -248,17 +318,82 @@ export const TenantsManagement: React.FC<{ defaultMode?: 'server' | 'client' }> 
         actionButton={
           <button
             onClick={() => navigate('/tenants/new')}
-            className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-sm transition shadow-sm flex items-center gap-2"
+            className="ui-btn-primary bg-purple-600 hover:bg-purple-700"
           >
-            <Plus className="w-4 h-4" />
-            <span>Onboard New Clinic Tenant</span>
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Clinic</span>
           </button>
         }
-        emptyMessage="No clinic tenants found."
+        emptyMessage="No clinics found."
         defaultPageSize={10}
         initialSortKey="created_at"
         initialSortDir="desc"
       />
+
+      {/* Tenant Backups Modal */}
+      {backupModalTenant && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">{backupModalTenant.name} — Excel Backups</h3>
+                <p className="text-[11px] text-slate-500">
+                  Schedule: <b>{backupModalTenant.backup_frequency || 'NONE'}</b> &middot; Engine: <b>{backupModalTenant.db_type || 'POSTGRESQL'}</b>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBackupModalTenant(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-slate-600">Saved `.xlsx` snapshots (one sheet per table)</span>
+                <button
+                  type="button"
+                  disabled={runningBackup}
+                  onClick={handleRunServerBackup}
+                  className="ui-btn-primary"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>{runningBackup ? 'Creating...' : 'Create Backup Now'}</span>
+                </button>
+              </div>
+
+              <div className="max-h-64 overflow-y-auto space-y-1.5">
+                {loadingBackups ? (
+                  <p className="text-xs text-slate-400 text-center py-6">Loading backups...</p>
+                ) : backupItems.length === 0 ? (
+                  <p className="text-xs text-slate-400 text-center py-6">No saved server backups yet.</p>
+                ) : (
+                  backupItems.map((b) => (
+                    <div key={b.filename} className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-mono font-semibold text-slate-800 truncate">{b.filename}</p>
+                        <p className="text-[10px] text-slate-500">
+                          {new Date(b.created_at).toLocaleString()} &middot; {(b.size_bytes / 1024).toFixed(1)} KB
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => downloadSavedTenantBackup(backupModalTenant.id, b.filename)}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1 shrink-0"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download</span>
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

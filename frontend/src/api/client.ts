@@ -1,7 +1,8 @@
 import axios from 'axios';
-import { Appointment, Doctor, Clinic, Patient, DashboardStats, AdminUser, Tenant, WhatsAppConfig, Specialization } from '../types';
+import { Appointment, Doctor, Clinic, Patient, DashboardStats, AdminUser, Tenant, TenantBackupItem, ClinicSubscription, SubscriptionPlanConfig, BillingSummary, SubscriptionInvoice, AuditLog, Enquiry, WhatsAppConfig, Specialization, WebhookEvent } from '../types';
+import { API_BASE_URL, getApiBaseUrl } from '../config';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+export { API_BASE_URL, getApiBaseUrl };
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -10,24 +11,55 @@ const api = axios.create({
   },
 });
 
-// Attach Authorization Bearer token to all outgoing requests
+// Attach Authorization Bearer token, active tenant override (for Super Admin context switching), and dynamic base URL
 api.interceptors.request.use((config) => {
+  const currentBase = getApiBaseUrl();
+  if (currentBase) {
+    config.baseURL = currentBase;
+  }
   const token = localStorage.getItem('siddhi_auth_token');
   if (token && config.headers) {
     config.headers.Authorization = `Bearer ${token}`;
   }
+  // If Super Admin has selected a specific tenant clinic context, attach impersonation headers
+  const activeTenantId = localStorage.getItem('siddhi_active_tenant_id');
+  const activeTenantSchema = localStorage.getItem('siddhi_active_tenant_schema');
+  if (activeTenantId && config.headers) {
+    config.headers['X-Tenant-ID'] = activeTenantId;
+  }
+  if (activeTenantSchema && config.headers) {
+    config.headers['X-Tenant-Schema'] = activeTenantSchema;
+  }
   return config;
 });
 
-// Response interceptor to handle token expiry / 401 errors
+// Response interceptor to handle token expiry / 401 and subscription lockout / 403 errors
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response && error.response.status === 401) {
-      // Don't clear on login attempt failures, only on protected resource failures
-      if (!error.config.url?.includes('/auth/login')) {
-        localStorage.removeItem('siddhi_auth_token');
-        localStorage.removeItem('siddhi_user');
+    const status = error.response?.status;
+    const url = error.config?.url || '';
+    const detail = String(error.response?.data?.detail || '');
+
+    if (status === 401 && !url.includes('/auth/login')) {
+      localStorage.removeItem('siddhi_auth_token');
+      localStorage.removeItem('siddhi_user');
+      if (
+        typeof window !== 'undefined' &&
+        !['/login', '/forgot-password', '/reset-password'].includes(window.location.pathname)
+      ) {
+        window.location.href = '/login';
+      }
+    } else if (
+      status === 403 &&
+      !url.includes('/auth/login') &&
+      detail.toLowerCase().includes('subscription') &&
+      (detail.toLowerCase().includes('expired') || detail.toLowerCase().includes('inactive') || detail.toLowerCase().includes('suspended'))
+    ) {
+      localStorage.removeItem('siddhi_auth_token');
+      localStorage.removeItem('siddhi_user');
+      if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+        window.location.href = `/login?sub_error=${encodeURIComponent(detail)}`;
       }
     }
     return Promise.reject(error);
@@ -49,9 +81,76 @@ export const getMe = async (): Promise<AdminUser> => {
   return res.data;
 };
 
+export const updateMyProfileApi = async (data: { full_name?: string; password?: string }): Promise<AdminUser> => {
+  const res = await api.put('/api/v1/auth/profile', data);
+  if (res.data) {
+    const existing = getStoredUser();
+    if (existing) {
+      const updated = { ...existing, full_name: res.data.full_name };
+      localStorage.setItem('siddhi_user', JSON.stringify(updated));
+    }
+  }
+  return res.data;
+};
+
 export const logoutApi = () => {
   localStorage.removeItem('siddhi_auth_token');
   localStorage.removeItem('siddhi_user');
+  localStorage.removeItem('siddhi_active_tenant_id');
+  localStorage.removeItem('siddhi_active_tenant_schema');
+  localStorage.removeItem('siddhi_active_tenant_name');
+};
+
+export const forgotPasswordApi = async (username: string): Promise<{ status: string; message: string; reset_token?: string }> => {
+  const res = await api.post('/api/v1/auth/forgot-password', { username });
+  return res.data;
+};
+
+export const resetPasswordApi = async (token: string, new_password: string): Promise<{ status: string; message: string }> => {
+  const res = await api.post('/api/v1/auth/reset-password', { token, new_password });
+  return res.data;
+};
+
+export const changePasswordApi = async (current_password: string, new_password: string): Promise<{ status: string; message: string }> => {
+  const res = await api.post('/api/v1/auth/change-password', { current_password, new_password });
+  return res.data;
+};
+
+export const signupClinicApi = async (data: {
+  clinic_name: string;
+  owner_name: string;
+  owner_email: string;
+  owner_phone: string;
+  password: string;
+}): Promise<{ access_token: string; user: AdminUser }> => {
+  const res = await api.post('/api/v1/auth/signup-clinic', data);
+  localStorage.setItem('siddhi_auth_token', res.data.access_token);
+  localStorage.setItem('siddhi_user', JSON.stringify(res.data.user));
+  return res.data;
+};
+
+export const getActiveTenantId = (): string | null => {
+  return localStorage.getItem('siddhi_active_tenant_id');
+};
+
+export const getActiveTenantSchema = (): string | null => {
+  return localStorage.getItem('siddhi_active_tenant_schema');
+};
+
+export const getActiveTenantName = (): string | null => {
+  return localStorage.getItem('siddhi_active_tenant_name');
+};
+
+export const setActiveTenant = (tenant: Tenant | null) => {
+  if (tenant) {
+    localStorage.setItem('siddhi_active_tenant_id', tenant.id);
+    localStorage.setItem('siddhi_active_tenant_schema', tenant.schema_name);
+    localStorage.setItem('siddhi_active_tenant_name', tenant.clinic_name || tenant.name);
+  } else {
+    localStorage.removeItem('siddhi_active_tenant_id');
+    localStorage.removeItem('siddhi_active_tenant_schema');
+    localStorage.removeItem('siddhi_active_tenant_name');
+  }
 };
 
 export const getStoredUser = (): AdminUser | null => {
@@ -115,11 +214,48 @@ export const createTenant = async (data: {
   owner_name?: string;
   owner_phone?: string;
   owner_email?: string;
-  admin_username?: string;
   admin_password?: string;
   status?: string;
+  db_type?: 'POSTGRESQL' | 'SQLITE';
+  sqlite_db_path?: string;
+  backup_frequency?: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
 }): Promise<Tenant> => {
   const res = await api.post('/api/v1/admin/tenants', data);
+  return res.data;
+};
+
+export interface TenantDbCompareTable {
+  source_count: number;
+  target_count: number;
+  to_insert: number;
+  to_update: number;
+  unchanged: number;
+  only_in_target: number;
+}
+
+export interface TenantDbCompareResult {
+  source_db: string;
+  target_db: string;
+  target_location: string;
+  target_exists: boolean;
+  total_to_insert: number;
+  total_to_update: number;
+  total_changes: number;
+  tables: Record<'clinics' | 'doctors' | 'patients' | 'appointments' | 'users', TenantDbCompareTable>;
+  sample_changes: string[];
+}
+
+export const compareTenantDatabase = async (
+  tenantId: string,
+  targetDbType: 'POSTGRESQL' | 'SQLITE',
+  sqliteDbPath?: string
+): Promise<TenantDbCompareResult> => {
+  const res = await api.get(`/api/v1/admin/tenants/${tenantId}/db-compare`, {
+    params: {
+      target_db_type: targetDbType,
+      sqlite_db_path: sqliteDbPath || undefined,
+    },
+  });
   return res.data;
 };
 
@@ -131,10 +267,51 @@ export const updateTenant = async (
     owner_phone?: string;
     owner_email?: string;
     status?: string;
+    db_type?: 'POSTGRESQL' | 'SQLITE';
+    sqlite_db_path?: string;
+    migrate_data?: boolean;
+    backup_frequency?: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
   }
 ): Promise<Tenant> => {
   const res = await api.put(`/api/v1/admin/tenants/${id}`, data);
   return res.data;
+};
+
+export const downloadTenantExcelBackup = async (tenantId: string, fallbackName = 'backup'): Promise<void> => {
+  const res = await api.get(`/api/v1/admin/tenants/${tenantId}/backup/download`, { responseType: 'blob' });
+  const disposition = res.headers['content-disposition'] || '';
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || `${fallbackName}_backup.xlsx`;
+  const url = URL.createObjectURL(new Blob([res.data]));
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+};
+
+export const runTenantBackup = async (tenantId: string): Promise<TenantBackupItem> => {
+  const res = await api.post(`/api/v1/admin/tenants/${tenantId}/backup/run`);
+  return res.data;
+};
+
+export const getTenantBackups = async (tenantId: string): Promise<TenantBackupItem[]> => {
+  const res = await api.get(`/api/v1/admin/tenants/${tenantId}/backups`);
+  return res.data;
+};
+
+export const downloadSavedTenantBackup = async (tenantId: string, filename: string): Promise<void> => {
+  const res = await api.get(`/api/v1/admin/tenants/${tenantId}/backups/${encodeURIComponent(filename)}`, { responseType: 'blob' });
+  const url = URL.createObjectURL(new Blob([res.data]));
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 };
 
 // -----------------------------------------------------------------------------
@@ -271,6 +448,29 @@ export const getDoctor = async (id: string): Promise<Doctor> => {
   return res.data;
 };
 
+export interface DoctorDuplicateMatch {
+  id: string;
+  name: string;
+  specialty: string;
+  clinic_id: string;
+  is_active: boolean;
+}
+
+export const checkDoctorDuplicate = async (
+  name: string,
+  clinicId?: string,
+  excludeId?: string
+): Promise<{ exists: boolean; matches: DoctorDuplicateMatch[] }> => {
+  const res = await api.get('/api/v1/admin/doctors/check-duplicate', {
+    params: {
+      name,
+      clinic_id: clinicId || undefined,
+      exclude_id: excludeId || undefined,
+    },
+  });
+  return res.data;
+};
+
 export const createDoctor = async (data: {
   clinic_id?: string;
   name: string;
@@ -281,6 +481,7 @@ export const createDoctor = async (data: {
   evening_slots?: string;
   slot_duration_minutes?: number;
   is_active?: boolean;
+  confirm_duplicate?: boolean;
 }): Promise<Doctor> => {
   const res = await api.post('/api/v1/admin/doctors', data);
   return res.data;
@@ -414,8 +615,19 @@ export const updateWhatsAppConfig = async (data: Partial<WhatsAppConfig>): Promi
   return res.data;
 };
 
-export const testWhatsAppConnection = async (testMobileNumber: string): Promise<{ status: string; message: string; is_live?: boolean }> => {
-  const res = await api.post('/api/v1/admin/whatsapp/test', { test_mobile_number: testMobileNumber });
+export const testWhatsAppConnection = async (
+  testMobileNumber: string,
+  useTemplate: boolean = false
+): Promise<{ status: string; message: string; is_live?: boolean }> => {
+  const res = await api.post('/api/v1/admin/whatsapp/test', {
+    test_mobile_number: testMobileNumber,
+    use_template: useTemplate
+  });
+  return res.data;
+};
+
+export const subscribeWabaWebhook = async (): Promise<{ success: boolean; error?: string; data?: any }> => {
+  const res = await api.post('/api/v1/admin/whatsapp/subscribe-waba');
   return res.data;
 };
 
@@ -432,6 +644,151 @@ export const simulateWhatsAppMessage = async (data: {
 
 export const resetWhatsAppSession = async (phoneNumber: string): Promise<void> => {
   await api.post('/webhook/reset-session', { phone_number: phoneNumber, message_text: '' });
+};
+
+// -----------------------------------------------------------------------------
+// Webhook Events API (SUPER_ADMIN Only)
+// -----------------------------------------------------------------------------
+export const getWebhookEvents = async (params?: {
+  search?: string;
+  status?: string;
+  event_type?: string;
+  sort_by?: string;
+  sort_dir?: 'asc' | 'desc';
+  page?: number;
+  page_size?: number;
+}): Promise<{ events: WebhookEvent[]; total: number }> => {
+  const res = await api.get('/api/v1/admin/webhook-events', { params });
+  const rawTotal = res.headers['x-total-count'] || res.headers['X-Total-Count'];
+  const total = rawTotal !== undefined && rawTotal !== null ? parseInt(rawTotal, 10) : res.data.length;
+  return {
+    events: res.data,
+    total: isNaN(total) ? res.data.length : total,
+  };
+};
+
+export const getWebhookEvent = async (id: string): Promise<WebhookEvent> => {
+  const res = await api.get(`/api/v1/admin/webhook-events/${id}`);
+  return res.data;
+};
+
+export const deleteWebhookEvent = async (id: string): Promise<void> => {
+  await api.delete(`/api/v1/admin/webhook-events/${id}`);
+};
+
+export const purgeWebhookEvents = async (): Promise<void> => {
+  await api.delete('/api/v1/admin/webhook-events');
+};
+
+// -----------------------------------------------------------------------------
+// Subscriptions API (SUPER_ADMIN Only)
+// -----------------------------------------------------------------------------
+export const getSubscriptions = async (params?: {
+  status_filter?: string;
+  plan?: string;
+  search?: string;
+}): Promise<ClinicSubscription[]> => {
+  const res = await api.get('/api/v1/admin/subscriptions', { params });
+  return res.data;
+};
+
+export const updateSubscription = async (
+  tenantId: string,
+  data: {
+    subscription_plan?: string;
+    subscription_status?: string;
+    subscription_start_date?: string;
+    subscription_end_date?: string;
+    max_doctors?: number;
+    max_staff?: number;
+    monthly_price?: number;
+    billing_notes?: string;
+  }
+): Promise<Tenant> => {
+  const res = await api.put(`/api/v1/admin/subscriptions/${tenantId}`, data);
+  return res.data;
+};
+
+export const renewSubscription = async (
+  tenantId: string,
+  data: { days: number; subscription_plan?: string }
+): Promise<Tenant> => {
+  const res = await api.post(`/api/v1/admin/subscriptions/${tenantId}/renew`, data);
+  return res.data;
+};
+
+export const getMyBilling = async (): Promise<BillingSummary> => {
+  const res = await api.get('/api/v1/admin/billing/me');
+  return res.data;
+};
+
+export const upgradeMySubscription = async (data: {
+  subscription_plan: string;
+  months: number;
+  payment_method?: string;
+  payment_reference?: string;
+}): Promise<SubscriptionInvoice> => {
+  const res = await api.post('/api/v1/admin/billing/upgrade', data);
+  return res.data;
+};
+
+export const getAuditLogs = async (params?: {
+  search?: string;
+  action?: string;
+  page?: number;
+  page_size?: number;
+}): Promise<PaginatedList<AuditLog>> => {
+  const res = await api.get('/api/v1/admin/audit-logs', { params });
+  return wrapPaginatedResponse<AuditLog>(res);
+};
+
+export const getSubscriptionPlans = async (): Promise<SubscriptionPlanConfig[]> => {
+  const res = await api.get('/api/v1/admin/subscription-plans');
+  return res.data;
+};
+
+export const updateSubscriptionPlan = async (
+  planKey: string,
+  data: {
+    display_name?: string;
+    description?: string;
+    monthly_price?: number;
+    max_doctors?: number;
+    max_staff?: number;
+    trial_days?: number;
+    discount_3m_pct?: number;
+    discount_1y_pct?: number;
+    is_active?: boolean;
+  }
+): Promise<SubscriptionPlanConfig> => {
+  const res = await api.put(`/api/v1/admin/subscription-plans/${planKey}`, data);
+  return res.data;
+};
+
+export const getPublicPlansApi = async (): Promise<SubscriptionPlanConfig[]> => {
+  const res = await api.get('/api/v1/auth/public-plans');
+  return res.data;
+};
+
+export const submitEnquiryApi = async (data: {
+  full_name: string;
+  clinic_name?: string;
+  email: string;
+  phone: string;
+  message: string;
+}): Promise<Enquiry> => {
+  const res = await api.post('/api/v1/auth/enquiries', data);
+  return res.data;
+};
+
+export const getEnquiriesApi = async (status_filter?: string): Promise<Enquiry[]> => {
+  const res = await api.get('/api/v1/admin/enquiries', { params: { status_filter } });
+  return res.data;
+};
+
+export const updateEnquiryStatusApi = async (id: string, status: string): Promise<Enquiry> => {
+  const res = await api.patch(`/api/v1/admin/enquiries/${id}`, null, { params: { status } });
+  return res.data;
 };
 
 export default api;

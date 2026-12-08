@@ -12,13 +12,17 @@ import {
   Copy,
   Check,
   ExternalLink,
-  Radio
+  Radio,
+  Sparkles,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { useOutletContext } from 'react-router-dom';
 import { WhatsAppConfig, Doctor, AdminUser, UserRole, AppContextType } from '../types';
-import { getWhatsAppConfig, updateWhatsAppConfig, testWhatsAppConnection, getDoctors } from '../api/client';
-import { whatsappConfigSchema, validateForm } from '../utils/validation';
+import { getWhatsAppConfig, updateWhatsAppConfig, testWhatsAppConnection, subscribeWabaWebhook, getDoctors } from '../api/client';
+import { whatsappConfigSchema, validateForm, clearOrValidateField } from '../utils/validation';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { getWebhookCallbackUrl } from '../config';
 
 interface WhatsAppConfigProps {
   doctors?: Doctor[];
@@ -41,6 +45,7 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
   const [phoneNumberId, setPhoneNumberId] = useState('');
   const [businessAccountId, setBusinessAccountId] = useState('');
   const [accessToken, setAccessToken] = useState('');
+  const [showAccessToken, setShowAccessToken] = useState(false);
   const [verifyToken, setVerifyToken] = useState('siddhi_patient_assistant_verify_token_secure_2026');
 
   // Bot flow states
@@ -53,8 +58,9 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
   const [enableAiBot, setEnableAiBot] = useState(true);
 
   // Testing states
-  const [testNumber, setTestNumber] = useState('919823012345');
+  const [testNumber, setTestNumber] = useState('');
   const [testingConnection, setTestingConnection] = useState(false);
+  const [subscribingWaba, setSubscribingWaba] = useState(false);
   const [testResult, setTestResult] = useState<{ status: string; message: string; is_live?: boolean } | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
@@ -62,9 +68,7 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
 
   const canEdit = userRole === 'SUPER_ADMIN' || userRole === 'CLINIC_ADMIN';
 
-  const webhookCallbackUrl = typeof window !== 'undefined'
-    ? `${window.location.origin}/api/v1/webhook`
-    : 'https://<your-domain>/api/v1/webhook';
+  const webhookCallbackUrl = getWebhookCallbackUrl();
 
   const handleCopy = (text: string, fieldName: string) => {
     navigator.clipboard.writeText(text);
@@ -152,7 +156,7 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
     }
   };
 
-  const handleTestConnection = async () => {
+  const handleTestConnection = async (useTemplate: boolean = false) => {
     if (!testNumber.trim() || testNumber.trim().length < 10) {
       showToast('Please enter a valid 10-digit mobile number to test WhatsApp message delivery', 'error');
       return;
@@ -160,7 +164,7 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
     try {
       setTestingConnection(true);
       setTestResult(null);
-      const res = await testWhatsAppConnection(testNumber.trim());
+      const res = await testWhatsAppConnection(testNumber.trim(), useTemplate);
       setTestResult(res);
       if (res.status === 'SUCCESS') {
         showToast(res.message || 'Test WhatsApp message dispatched successfully!');
@@ -190,11 +194,10 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
       {/* Toast Alert */}
       {toastMessage && (
         <div
-          className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between transition shadow-sm ${
-            toastMessage.type === 'success'
+          className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between transition shadow-sm ${toastMessage.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
               : 'bg-rose-50 border-rose-200 text-rose-800'
-          }`}
+            }`}
         >
           <span>{toastMessage.type === 'success' ? '✓ ' : '✕ '} {toastMessage.text}</span>
           <button onClick={() => setToastMessage(null)} className="font-bold opacity-70 hover:opacity-100">
@@ -217,11 +220,10 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
 
         <div className="flex items-center gap-2">
           <span
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shadow-sm ${
-              config?.is_live
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shadow-sm ${config?.is_live
                 ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                 : 'bg-amber-50 text-amber-800 border-amber-200'
-            }`}
+              }`}
           >
             {config?.is_live ? (
               <>
@@ -243,11 +245,11 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
         <div className="lg:col-span-2 space-y-6">
           <form onSubmit={handleSave} className="space-y-6">
             {/* Meta API Credentials Card */}
-            <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
+            <div className="ui-card space-y-4">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
-                    <Key className="w-4 h-4" />
+                  <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
+                    <Key className="w-3.5 h-3.5" />
                   </div>
                   <div>
                     <h3 className="font-bold text-slate-900 text-sm">Meta Cloud API Credentials</h3>
@@ -259,18 +261,21 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 {/* Phone Number ID */}
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">WhatsApp Phone Number ID *</label>
+                  <label className="ui-label">WhatsApp Phone Number ID *</label>
                   <input
                     type="text"
                     value={phoneNumberId}
-                    onChange={(e) => setPhoneNumberId(e.target.value)}
-                    placeholder="e.g. 524189020786543"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPhoneNumberId(val);
+                      setFormErrors((prev) => clearOrValidateField(whatsappConfigSchema, 'whatsapp_phone_number_id', val.trim(), prev));
+                    }}
+                    placeholder="Enter WhatsApp Phone Number ID"
                     disabled={!canEdit}
-                    className={`w-full px-3 py-2 rounded-xl border font-mono text-xs focus:outline-none focus:ring-2 ${
-                      formErrors.whatsapp_phone_number_id
+                    className={`ui-input font-mono ${formErrors.whatsapp_phone_number_id
                         ? 'border-rose-400 focus:ring-rose-500/20'
-                        : 'border-slate-200 focus:ring-brand-500/20'
-                    }`}
+                        : ''
+                      }`}
                   />
                   {formErrors.whatsapp_phone_number_id && (
                     <p className="text-[11px] text-rose-600 mt-1">{formErrors.whatsapp_phone_number_id}</p>
@@ -279,33 +284,47 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
 
                 {/* WABA ID */}
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">WhatsApp Business Account ID (WABA)</label>
+                  <label className="ui-label">WhatsApp Business Account ID (WABA)</label>
                   <input
                     type="text"
                     value={businessAccountId}
                     onChange={(e) => setBusinessAccountId(e.target.value)}
-                    placeholder="e.g. 104589201948203"
+                    placeholder="Enter WhatsApp Business Account ID"
                     disabled={!canEdit}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+                    className="ui-input font-mono"
                   />
                 </div>
               </div>
 
               {/* Permanent Access Token */}
               <div className="text-xs">
-                <label className="block font-bold text-slate-700 mb-1">Permanent System User Access Token *</label>
-                <input
-                  type="password"
-                  value={accessToken}
-                  onChange={(e) => setAccessToken(e.target.value)}
-                  placeholder="EAAG... (Meta System User Token with whatsapp_business_messaging)"
-                  disabled={!canEdit}
-                  className={`w-full px-3 py-2 rounded-xl border font-mono text-xs focus:outline-none focus:ring-2 ${
-                    formErrors.whatsapp_access_token
-                      ? 'border-rose-400 focus:ring-rose-500/20'
-                      : 'border-slate-200 focus:ring-brand-500/20'
-                  }`}
-                />
+                <label className="ui-label">Permanent System User Access Token *</label>
+                <div className="relative">
+                  <input
+                    type={showAccessToken ? 'text' : 'password'}
+                    value={accessToken}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAccessToken(val);
+                      setFormErrors((prev) => clearOrValidateField(whatsappConfigSchema, 'whatsapp_access_token', val.trim(), prev));
+                    }}
+                    placeholder="EAAG... (Meta System User Token with whatsapp_business_messaging)"
+                    disabled={!canEdit}
+                    className={`ui-input pr-10 font-mono ${formErrors.whatsapp_access_token
+                        ? 'border-rose-400 focus:ring-rose-500/20'
+                        : ''
+                      }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAccessToken((prev) => !prev)}
+                    aria-label={showAccessToken ? 'Hide access token' : 'Show access token'}
+                    title={showAccessToken ? 'Hide access token' : 'Show access token'}
+                    className="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-slate-600 transition"
+                  >
+                    {showAccessToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
                 {formErrors.whatsapp_access_token && (
                   <p className="text-[11px] text-rose-600 mt-1">{formErrors.whatsapp_access_token}</p>
                 )}
@@ -313,14 +332,18 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
 
               {/* Webhook Verify Token */}
               <div className="text-xs">
-                <label className="block font-bold text-slate-700 mb-1">Webhook Verify Token *</label>
+                <label className="ui-label">Webhook Verify Token *</label>
                 <input
                   type="text"
                   value={verifyToken}
-                  onChange={(e) => setVerifyToken(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setVerifyToken(val);
+                    setFormErrors((prev) => clearOrValidateField(whatsappConfigSchema, 'whatsapp_verify_token', val.trim(), prev));
+                  }}
                   placeholder="siddhi_patient_assistant_verify_token_secure_2026"
                   disabled={!canEdit}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+                  className="ui-input font-mono"
                 />
                 <p className="text-[10px] text-slate-400 mt-1">
                   Enter this same token in Meta App Dashboard &gt; WhatsApp &gt; Configuration &gt; Webhook
@@ -396,6 +419,40 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
                 <span className="text-slate-400 text-[10px] ml-auto">
                   Click 'Manage' in Meta &gt; WhatsApp &gt; Webhook &gt; Check 'messages'
                 </span>
+              </div>
+
+              {/* WABA Subscription Trigger */}
+              <div className="p-3 bg-white rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <span className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-600" /> WhatsApp Business Account (WABA) Event Subscription
+                  </span>
+                  <p className="text-[11px] text-slate-500">
+                    Required by Meta so real messages from patient WhatsApp numbers are routed to your server.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      setSubscribingWaba(true);
+                      const res = await subscribeWabaWebhook();
+                      if (res.success) {
+                        showToast('Successfully subscribed WhatsApp Business Account (WABA) to app webhooks!');
+                      } else {
+                        showToast(res.error || 'Failed to subscribe WABA to webhooks. Check WABA ID and Token.', 'error');
+                      }
+                    } catch (err: any) {
+                      showToast(err.response?.data?.detail || 'Failed to subscribe WABA to webhooks', 'error');
+                    } finally {
+                      setSubscribingWaba(false);
+                    }
+                  }}
+                  disabled={subscribingWaba}
+                  className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition shadow-sm disabled:opacity-50 shrink-0"
+                >
+                  {subscribingWaba ? 'Subscribing...' : 'Subscribe WABA to App'}
+                </button>
               </div>
             </div>
 
@@ -530,30 +587,52 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
                 type="tel"
                 value={testNumber}
                 onChange={(e) => setTestNumber(e.target.value.replace(/[^0-9]/g, ''))}
-                placeholder="Country code + phone (e.g. 919823012345)"
-                className="w-full sm:w-72 px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+                placeholder="Country code + mobile number"
+                className="ui-input w-full sm:w-72 font-mono"
               />
               <button
                 type="button"
-                onClick={handleTestConnection}
+                onClick={() => handleTestConnection(false)}
                 disabled={testingConnection}
                 className="w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold transition flex items-center justify-center gap-1.5 disabled:opacity-50"
               >
                 <Send className="w-3.5 h-3.5" />
-                {testingConnection ? 'Sending...' : 'Send Live Test Ping'}
+                {testingConnection ? 'Sending...' : 'Send Text Ping'}
               </button>
+              <button
+                type="button"
+                onClick={() => handleTestConnection(true)}
+                disabled={testingConnection}
+                title="Bypasses 24-hour customer service window rule using Meta pre-approved hello_world template"
+                className="w-full sm:w-auto px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {testingConnection ? 'Sending...' : 'Send hello_world Template (Bypasses 24h Window)'}
+              </button>
+            </div>
+
+            {/* 24-Hour Window Info Banner */}
+            <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200/70 text-amber-900 text-[11px] space-y-1">
+              <p className="font-bold flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                Meta Anti-Spam Policy (24-Hour Customer Service Window):
+              </p>
+              <p className="text-amber-800 leading-relaxed">
+                • <strong>Free-form Text Messages:</strong> Meta only delivers regular text messages if the recipient has messaged the business within the last 24 hours. If not received, send <strong>"Hi"</strong> from your phone to the clinic's WhatsApp number to open the window.
+                <br />
+                • <strong>Template Messages:</strong> Use the <strong>hello_world Template</strong> button to bypass the 24-hour window unconditionally and verify instant live message delivery on your phone.
+              </p>
             </div>
 
             {/* Test Execution Result Box */}
             {testResult && (
               <div
-                className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs transition-all ${
-                  testResult.status === 'SUCCESS'
+                className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs transition-all ${testResult.status === 'SUCCESS'
                     ? testResult.is_live
                       ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                       : 'bg-amber-50 border-amber-200 text-amber-900'
                     : 'bg-rose-50 border-rose-200 text-rose-900'
-                }`}
+                  }`}
               >
                 {testResult.status === 'SUCCESS' ? (
                   testResult.is_live ? (

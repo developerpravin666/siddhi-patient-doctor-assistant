@@ -12,19 +12,21 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+import time
 from app.core.config import settings
+from app.core.logging_config import setup_logging
+from app.core.tenant_context import set_tenant_override, reset_tenant_override
 from app.core.database import init_db, check_db_health
 from app.services.database_service import db
 from app.services.reminder_service import check_and_send_1hr_reminders
+from app.services.backup_service import check_and_run_scheduled_backups
 from app.api.v1.webhook import router as webhook_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.appointments import router as appointments_router
 from app.api.v1.admin import router as admin_router
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
-)
+# Initialize application-wide daily text file logging
+setup_logging(log_level=settings.LOG_LEVEL, log_dir=settings.LOG_DIR, retention_days=settings.LOG_RETENTION_DAYS)
 logger = logging.getLogger("main")
 
 scheduler = AsyncIOScheduler()
@@ -32,34 +34,48 @@ scheduler = AsyncIOScheduler()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 0. Validate production security settings
+    settings.validate_production_settings()
+
     # 1. Startup: Initialize Database Tables
     logger.info("Initializing database schema...")
     await init_db()
 
-    # 2. Seed initial default Tenant, Clinic, Doctor, and Admin
+    # 2. Seed initial default Super Admin if not present
     logger.info("Seeding initial database entities if not present...")
     await db.seed_defaults_if_empty()
 
-    # 3. Start APScheduler for 1-Hour Automated WhatsApp Reminders
-    logger.info(f"Starting APScheduler (interval: {settings.REMINDER_CHECK_INTERVAL_SECONDS}s)...")
-    scheduler.add_job(
-        check_and_send_1hr_reminders,
-        "interval",
-        seconds=settings.REMINDER_CHECK_INTERVAL_SECONDS,
-        id="check_1hr_reminders",
-        replace_existing=True
-    )
-    scheduler.start()
+    # 3. Start APScheduler for 1-Hour Automated WhatsApp Reminders (single-worker guard via ENABLE_SCHEDULER)
+    if settings.ENABLE_SCHEDULER:
+        logger.info(f"Starting APScheduler (interval: {settings.REMINDER_CHECK_INTERVAL_SECONDS}s)...")
+        scheduler.add_job(
+            check_and_send_1hr_reminders,
+            "interval",
+            seconds=settings.REMINDER_CHECK_INTERVAL_SECONDS,
+            id="check_1hr_reminders",
+            replace_existing=True
+        )
+        scheduler.add_job(
+            check_and_run_scheduled_backups,
+            "interval",
+            seconds=3600,
+            id="check_scheduled_backups",
+            replace_existing=True
+        )
+        scheduler.start()
+    else:
+        logger.info("APScheduler disabled via ENABLE_SCHEDULER=false.")
 
     yield
 
     # 4. Shutdown: Stop Scheduler
-    logger.info("Shutting down APScheduler...")
-    scheduler.shutdown(wait=False)
+    if settings.ENABLE_SCHEDULER and scheduler.running:
+        logger.info("Shutting down APScheduler...")
+        scheduler.shutdown(wait=False)
 
 
 app = FastAPI(
-    title="Siddhi Patient-Doctor Assistant API",
+    title="DPS Software Solutions - Clinic Management API",
     description="Multi-tenant AI Medical Receptionist & Appointment Booking Engine",
     version="1.0.0",
     lifespan=lifespan
@@ -72,7 +88,7 @@ logger.info(f"Configuring CORS with origins: {origins}")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|.*\.trycloudflare\.com|.*\.ngrok-free\.app|.*\.ngrok\.io|.*\.loca\.lt)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
     allow_headers=["*"],
@@ -81,12 +97,30 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def tenant_context_middleware(request: Request, call_next):
+    """
+    Captures X-Tenant-ID or X-Tenant-Schema header sent by Super Admin to impersonate
+    or manage specific clinic tenants. Stores context safely per async execution task.
+    """
+    tenant_header = request.headers.get("x-tenant-id") or request.headers.get("x-tenant-schema")
+    token = set_tenant_override(tenant_header)
+    try:
+        response = await call_next(request)
+        return response
+    finally:
+        reset_tenant_override(token)
+
+
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
 @app.exception_handler(StarletteHTTPException)
 async def custom_http_exception_handler(request: Request, exc: StarletteHTTPException):
     origin = request.headers.get("origin") or "http://localhost:5173"
+    # Log 4xx warnings to file
+    if exc.status_code >= 400:
+        logger.warning(f"HTTP {exc.status_code} on {request.method} {request.url.path}: {exc.detail}")
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},
@@ -101,7 +135,20 @@ async def custom_http_exception_handler(request: Request, exc: StarletteHTTPExce
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"GLOBAL ERROR on {request.method} {request.url}: {exc}", exc_info=True)
+    import traceback
+    tb = traceback.format_exc()
+    logger.error(
+        f"GLOBAL UNHANDLED EXCEPTION on {request.method} {request.url.path}\n"
+        f"Client: {request.client.host if request.client else 'unknown'}\n"
+        f"Headers: {dict(request.headers)}\n"
+        f"Traceback:\n{tb}"
+    )
+    # Flush all handlers immediately so daily text log file captures the crash
+    for handler in logging.getLogger().handlers:
+        try:
+            handler.flush()
+        except Exception:
+            pass
     origin = request.headers.get("origin") or "http://localhost:5173"
     return JSONResponse(
         status_code=500,
@@ -116,6 +163,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 # Include Routers
 app.include_router(webhook_router)
+app.include_router(webhook_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(appointments_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
@@ -126,19 +174,21 @@ async def health_check():
     db_health = await check_db_health()
     return {
         "status": "HEALTHY" if db_health.get("status") == "UP" else "DEGRADED",
-        "service": "Siddhi Patient-Doctor Assistant",
+        "service": "DPS Software Solutions - Clinic Management API",
         "environment": settings.ENV,
         "gemini_model": settings.GEMINI_MODEL,
         "database": db_health
     }
 
 
-# Mount Frontend Production Assets if available
+# Mount Frontend Production Assets if available (Vite outputs to frontend/build by default)
 import os
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
-frontend_dist_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "dist"))
+_frontend_build_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "build"))
+_frontend_dist_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "dist"))
+frontend_dist_path = _frontend_build_dir if os.path.exists(_frontend_build_dir) else _frontend_dist_dir
 
 if os.path.exists(frontend_dist_path):
     app.mount("/assets", StaticFiles(directory=os.path.join(frontend_dist_path, "assets")), name="assets")

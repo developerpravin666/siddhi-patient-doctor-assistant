@@ -3,6 +3,16 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { MainLayout } from './components/MainLayout';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { LoginView } from './components/LoginView';
+import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
+import { ResetPasswordPage } from './pages/ResetPasswordPage';
+import { ChangePasswordPage } from './pages/ChangePasswordPage';
+import { ClinicSignupPage } from './pages/ClinicSignupPage';
+import { LandingPage } from './pages/LandingPage';
+import { PricingPage } from './pages/PricingPage';
+import { AboutPage } from './pages/AboutPage';
+import { ContactPage } from './pages/ContactPage';
+import { EnquiriesPage } from './pages/EnquiriesPage';
+import { AICalculator } from './pages/AICalculator';
 import { Dashboard } from './pages/Dashboard';
 import { Appointments } from './pages/Appointments';
 import { WhatsAppSimulator } from './pages/WhatsAppSimulator';
@@ -11,6 +21,9 @@ import { Patients } from './pages/Patients';
 import { WhatsAppConfigPage } from './pages/WhatsAppConfig';
 import { SettingsPage } from './pages/Settings';
 import { TenantsManagement } from './pages/TenantsManagement';
+import { SubscriptionsManagement } from './pages/SubscriptionsManagement';
+import { BillingPage } from './pages/BillingPage';
+import { AuditLogsPage } from './pages/AuditLogsPage';
 import { UsersManagement } from './pages/UsersManagement';
 import { UserForm } from './pages/UserForm';
 import { AppointmentForm } from './pages/AppointmentForm';
@@ -18,6 +31,9 @@ import { DoctorForm } from './pages/DoctorForm';
 import { PatientForm } from './pages/PatientForm';
 import { SpecializationsManagement } from './pages/SpecializationsManagement';
 import { TenantForm } from './pages/TenantForm';
+import { WebhookEvents } from './pages/WebhookEvents';
+import { UnauthorizedPage } from './pages/UnauthorizedPage';
+import { NotFoundPage } from './pages/NotFoundPage';
 import { getStoredUser } from './api/client';
 import { ConfirmationProvider } from './context/ConfirmationContext';
 
@@ -26,10 +42,10 @@ import { ConfirmationProvider } from './context/ConfirmationContext';
  * Directs Front Desk / Receptionist staff to live appointments queue,
  * and Super Admin / Clinic Admin to the main KPI dashboard.
  */
-const RootRedirect: React.FC = () => {
+const HomeOrPortal: React.FC = () => {
   const user = getStoredUser();
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <LandingPage />;
   }
   if (user.role === 'RECEPTIONIST') {
     return <Navigate to="/appointments" replace />;
@@ -47,20 +63,25 @@ export const App: React.FC = () => {
     <BrowserRouter>
       <ConfirmationProvider>
         <Routes>
-        {/* Public Authentication Route */}
+        {/* Public Marketing & Authentication Routes */}
+        <Route path="/" element={<HomeOrPortal />} />
+        <Route path="/pricing" element={<PricingPage />} />
+        <Route path="/about" element={<AboutPage />} />
+        <Route path="/contact" element={<ContactPage />} />
         <Route path="/login" element={<LoginView />} />
+        <Route path="/signup" element={<ClinicSignupPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
 
         {/* Authenticated Application Routes wrapped in MainLayout */}
         <Route
-          path="/"
           element={
             <ProtectedRoute>
               <MainLayout />
             </ProtectedRoute>
           }
         >
-          {/* Default Root Redirect */}
-          <Route index element={<RootRedirect />} />
+          <Route path="change-password" element={<ChangePasswordPage />} />
 
           {/* Core Routed Pages */}
           <Route
@@ -77,6 +98,51 @@ export const App: React.FC = () => {
             element={
               <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
                 <TenantsManagement />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="subscriptions"
+            element={
+              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                <SubscriptionsManagement />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="billing"
+            element={
+              <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
+                <BillingPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="audit-logs"
+            element={
+              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                <AuditLogsPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="enquiries"
+            element={
+              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                <EnquiriesPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="ai-calculator"
+            element={
+              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                <AICalculator />
               </ProtectedRoute>
             }
           />
@@ -228,8 +294,17 @@ export const App: React.FC = () => {
           <Route
             path="whatsapp-config"
             element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
+              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
                 <WhatsAppConfigPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="webhook-events"
+            element={
+              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                <WebhookEvents />
               </ProtectedRoute>
             }
           />
@@ -244,8 +319,11 @@ export const App: React.FC = () => {
           />
         </Route>
 
-        {/* Fallback Catch-All Route */}
-        <Route path="*" element={<Navigate to="/" replace />} />
+        {/* Dedicated 401 Unauthorized / Access Denied Route */}
+        <Route path="/unauthorized" element={<UnauthorizedPage />} />
+
+        {/* Dedicated 404 Not Found Catch-All Route */}
+        <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </ConfirmationProvider>
   </BrowserRouter>

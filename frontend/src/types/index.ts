@@ -19,19 +19,128 @@ export interface AdminUser {
   permissions?: ScreenPermissions;
   is_active: boolean;
   created_at: string;
+  subscription?: {
+    plan: string;
+    status: string;
+    end_date?: string | null;
+    days_remaining?: number | null;
+  } | null;
+}
+
+export interface ClinicSubscription {
+  tenant_id: string;
+  clinic_name: string;
+  schema_name: string;
+  owner_name?: string | null;
+  owner_phone?: string | null;
+  owner_email?: string | null;
+  subscription_plan: 'TRIAL' | 'BASIC' | 'PRO' | 'ENTERPRISE' | string;
+  subscription_status: 'ACTIVE' | 'INACTIVE' | 'EXPIRED' | 'SUSPENDED' | string;
+  subscription_start_date?: string | null;
+  subscription_end_date?: string | null;
+  days_remaining?: number | null;
+  max_doctors: number;
+  max_staff: number;
+  active_doctors_count: number;
+  active_staff_count: number;
+  monthly_price: number;
+  billing_notes?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SubscriptionInvoice {
+  id: string;
+  tenant_id: string;
+  clinic_name: string;
+  invoice_number: string;
+  plan: string;
+  amount: number;
+  currency: string;
+  status: string;
+  payment_method: string;
+  payment_reference?: string | null;
+  period_start: string;
+  period_end: string;
+  created_at: string;
+}
+
+export interface BillingSummary {
+  tenant_id: string;
+  clinic_name: string;
+  subscription_plan: string;
+  subscription_status: string;
+  subscription_start_date?: string | null;
+  subscription_end_date?: string | null;
+  days_remaining?: number | null;
+  max_doctors: number;
+  max_staff: number;
+  active_doctors_count: number;
+  active_staff_count: number;
+  monthly_price: number;
+  invoices: SubscriptionInvoice[];
+}
+
+export interface AuditLog {
+  id: string;
+  actor_username: string;
+  actor_role: string;
+  tenant_id?: string | null;
+  action: string;
+  entity_type: string;
+  entity_id?: string | null;
+  details?: string | null;
+  created_at: string;
+}
+
+export interface SubscriptionPlanConfig {
+  id: string;
+  plan_key: string;
+  display_name: string;
+  description?: string | null;
+  monthly_price: number;
+  max_doctors: number;
+  max_staff: number;
+  trial_days: number;
+  discount_3m_pct: number;
+  discount_1y_pct: number;
+  is_active: boolean;
+  updated_at: string;
+}
+
+export interface Enquiry {
+  id: string;
+  full_name: string;
+  clinic_name?: string | null;
+  email: string;
+  phone: string;
+  message: string;
+  status: 'NEW' | 'CONTACTED' | 'CLOSED' | string;
+  created_at: string;
 }
 
 export interface Tenant {
   id: string;
   name: string;
   schema_name: string;
+  clinic_name?: string;
   owner_name?: string;
   owner_phone?: string;
   owner_email?: string;
-  admin_username?: string;
   status: 'ACTIVE' | 'SUSPENDED';
+  db_type?: 'POSTGRESQL' | 'SQLITE';
+  sqlite_db_path?: string | null;
+  backup_frequency?: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
+  last_backup_at?: string | null;
+  last_backup_file?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface TenantBackupItem {
+  filename: string;
+  size_bytes: number;
+  created_at: string;
 }
 
 export interface Appointment {
@@ -48,6 +157,7 @@ export interface Appointment {
   time_slot: string;
   appointment_datetime: string;
   status: 'CONFIRMED' | 'COMPLETED' | 'CANCELLED' | 'RESCHEDULED';
+  notes?: string | null;
   reminder_sent: boolean;
   reminder_sent_at?: string;
   created_at: string;
@@ -59,6 +169,7 @@ export interface Doctor {
   name: string;
   specialty: string;
   available_days: string;
+  leave_dates?: string | null;
   morning_slots?: string | null;
   evening_slots?: string | null;
   slot_duration_minutes: number;
@@ -143,6 +254,20 @@ export interface ChatMessage {
   text: string;
   timestamp: string;
   toolsExecuted?: string[];
+}
+
+export interface WebhookEvent {
+  id: string;
+  event_type: string;
+  sender_phone?: string | null;
+  recipient_phone_id?: string | null;
+  message_id?: string | null;
+  message_body?: string | null;
+  status: string;
+  error_message?: string | null;
+  raw_payload?: Record<string, any> | null;
+  headers?: Record<string, any> | null;
+  created_at: string;
 }
 
 export interface AppContextType {

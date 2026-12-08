@@ -4,7 +4,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Response
 from sqlalchemy import select, and_, or_, desc, asc, text, func
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.database import get_db, is_postgres, sanitize_schema_name
+from app.core.database import get_db, is_postgres, sanitize_schema_name, open_session_for_schema
 from app.models.domain import Appointment, Doctor, Clinic, AdminUser
 from app.models.schemas import AppointmentOut, AppointmentCreate, AppointmentUpdate, AppointmentStatusUpdate
 from app.services.database_service import db
@@ -18,17 +18,19 @@ logger = logging.getLogger("appointments_api")
 async def find_appointment_and_schema(
     appointment_id: str,
     db_session: AsyncSession,
-    preferred_schema: Optional[str] = None
+    preferred_schema: Optional[str] = None,
+    allow_all_schemas: bool = False
 ) -> Tuple[Optional[Appointment], str]:
     """
-    Locates an appointment by ID across tenant schemas safely using PostgreSQL savepoints.
+    Locates an appointment by ID within the preferred tenant schema (or across all active
+    tenant schemas when allow_all_schemas=True for Super Admin) using PostgreSQL savepoints.
     Leaves search_path set to the schema where the appointment was found.
     """
     schemas_to_try: List[str] = []
     if preferred_schema and preferred_schema != "public":
         schemas_to_try.append(sanitize_schema_name(preferred_schema))
 
-    if is_postgres():
+    if allow_all_schemas and is_postgres():
         try:
             t_res = await db_session.execute(text("SELECT schema_name FROM public.tenants WHERE status='ACTIVE' ORDER BY created_at ASC;"))
             for (s_name,) in t_res.fetchall():
@@ -44,11 +46,9 @@ async def find_appointment_and_schema(
     stmt = select(Appointment).where(Appointment.id == appointment_id)
 
     for s_name in schemas_to_try:
-        if is_postgres():
-            await db_session.execute(text(f'SET search_path TO "{s_name}", public;'))
         try:
-            async with db_session.begin_nested():
-                res = await db_session.execute(stmt)
+            async with open_session_for_schema(s_name) as t_sess:
+                res = await t_sess.execute(stmt)
                 appt = res.scalar_one_or_none()
                 if appt:
                     return appt, s_name
@@ -146,19 +146,15 @@ async def list_appointments(
     total_count = 0
 
     for s_name in schemas_to_check:
-        if is_postgres():
-            await db_session.execute(text(f'SET search_path TO "{s_name}", public;'))
         try:
-            async with db_session.begin_nested():
-                # Count total matching records in this schema
+            async with open_session_for_schema(s_name) as t_sess:
                 count_stmt = select(func.count(Appointment.id))
                 if conditions:
                     count_stmt = count_stmt.where(and_(*conditions))
-                c_res = await db_session.execute(count_stmt)
+                c_res = await t_sess.execute(count_stmt)
                 schema_count = c_res.scalar_one_or_none() or 0
                 total_count += schema_count
 
-                # Query data slice
                 data_stmt = select(Appointment)
                 if conditions:
                     data_stmt = data_stmt.where(and_(*conditions))
@@ -168,7 +164,7 @@ async def list_appointments(
                 if calc_offset is not None:
                     data_stmt = data_stmt.offset(calc_offset)
 
-                res = await db_session.execute(data_stmt)
+                res = await t_sess.execute(data_stmt)
                 for a in res.scalars().all():
                     if not any(existing.id == a.id for existing in appointments):
                         appointments.append(a)
@@ -184,17 +180,47 @@ async def list_appointments(
 async def check_available_slots(
     date: str = Query(..., description="Target date YYYY-MM-DD"),
     doctor_id: Optional[str] = None,
-    current_user: Optional[AdminUser] = Depends(get_optional_admin),
+    current_user: AdminUser = Depends(get_current_admin),
     db_session: AsyncSession = Depends(get_db)
 ):
     """
     Returns dynamically computed available slots for the given date,
     filtering out slots that have already been booked.
     """
-    tenant_schema = "public"
-    if current_user:
-        tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
     return await get_available_slots(date=date, doctor_id=doctor_id, tenant_schema=tenant_schema)
+
+
+async def _send_appointment_whatsapp_update(
+    appt: Appointment,
+    action: str,
+    db_session: AsyncSession,
+    schema_name: str
+) -> None:
+    """
+    Sends a non-blocking WhatsApp notification when an appointment is confirmed, rescheduled, or cancelled.
+    """
+    try:
+        async with open_session_for_schema(schema_name) as t_sess:
+            clinic = (await t_sess.execute(select(Clinic).where(Clinic.id == appt.clinic_id))).scalar_one_or_none()
+        phone_id = (clinic.whatsapp_phone_number_id if clinic else None) or None
+        token = (clinic.whatsapp_access_token if clinic else None) or None
+        if not phone_id or not token:
+            return
+        from app.services.whatsapp_service import WhatsAppService
+        wa_svc = WhatsAppService(phone_number_id=phone_id, access_token=token)
+        if not wa_svc._is_configured():
+            return
+        msg = (
+            f"Hello *{appt.patient_name}*,\n\n"
+            f"Your appointment at *{appt.clinic_name}* has been *{action}*.\n"
+            f"• Doctor: {appt.doctor_name}\n"
+            f"• Date: {appt.appointment_date}\n"
+            f"• Time: {appt.time_slot}"
+        )
+        await wa_svc.send_text_message(appt.mobile_number, msg)
+    except Exception as e:
+        logger.debug(f"WhatsApp appointment update skipped: {e}")
 
 
 @router.post("", response_model=AppointmentOut, status_code=status.HTTP_201_CREATED)
@@ -216,8 +242,15 @@ async def create_manual_appointment(
         "time_slot": payload.time_slot,
         "doctor_id": payload.doctor_id,
         "clinic_id": payload.clinic_id,
+        "notes": payload.notes,
         "status": "CONFIRMED"
     }, tenant_schema=safe_schema)
+
+    if res.get("status") == "SLOT_TAKEN" or not res.get("id"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=res.get("error", "This time slot is already booked for the selected doctor.")
+        )
 
     appt, _ = await find_appointment_and_schema(res["id"], db_session, preferred_schema=safe_schema)
     if not appt:
@@ -225,6 +258,8 @@ async def create_manual_appointment(
             await db_session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
         stmt = select(Appointment).where(Appointment.id == res["id"])
         appt = (await db_session.execute(stmt)).scalar_one_or_none()
+    if appt:
+        await _send_appointment_whatsapp_update(appt, "CONFIRMED", db_session, safe_schema)
     return appt
 
 
@@ -235,7 +270,12 @@ async def get_appointment(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    appt, _ = await find_appointment_and_schema(appointment_id, db_session, preferred_schema=tenant_schema)
+    appt, _ = await find_appointment_and_schema(
+        appointment_id,
+        db_session,
+        preferred_schema=tenant_schema,
+        allow_all_schemas=(current_user.role == "SUPER_ADMIN")
+    )
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found")
     return appt
@@ -260,29 +300,49 @@ async def update_appointment_status(
             )
 
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    appt, matched_schema = await find_appointment_and_schema(appointment_id, db_session, preferred_schema=tenant_schema)
-    if not appt:
+    found_appt, matched_schema = await find_appointment_and_schema(
+        appointment_id,
+        db_session,
+        preferred_schema=tenant_schema,
+        allow_all_schemas=(current_user.role == "SUPER_ADMIN")
+    )
+    if not found_appt:
         raise HTTPException(status_code=404, detail="Appointment not found")
 
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{matched_schema}", public;'))
+    async with open_session_for_schema(matched_schema) as t_sess:
+        appt = (await t_sess.execute(select(Appointment).where(Appointment.id == appointment_id))).scalar_one_or_none()
+        if not appt:
+            raise HTTPException(status_code=404, detail="Appointment not found")
 
-    appt.status = update_data.status
-    if update_data.new_date and update_data.new_time_slot:
-        appt.appointment_date = update_data.new_date
-        appt.time_slot = update_data.new_time_slot
-        appt.appointment_datetime = db.parse_slot_to_utc(update_data.new_date, update_data.new_time_slot)
-        appt.reminder_sent = False  # Reset reminder for rescheduled slot
+        appt.status = update_data.status
+        if update_data.new_date and update_data.new_time_slot:
+            clash = (await t_sess.execute(
+                select(Appointment.id).where(
+                    and_(
+                        Appointment.doctor_id == appt.doctor_id,
+                        Appointment.appointment_date == update_data.new_date,
+                        Appointment.time_slot == update_data.new_time_slot,
+                        Appointment.status.in_(["CONFIRMED", "COMPLETED", "RESCHEDULED"]),
+                        Appointment.id != appt.id,
+                    )
+                )
+            )).scalar_one_or_none()
+            if clash:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"The slot {update_data.new_time_slot} on {update_data.new_date} is already booked."
+                )
+            appt.appointment_date = update_data.new_date
+            appt.time_slot = update_data.new_time_slot
+            appt.appointment_datetime = db.parse_slot_to_utc(update_data.new_date, update_data.new_time_slot)
+            appt.reminder_sent = False  # Reset reminder for rescheduled slot
 
-    await db_session.flush()
-    await db_session.commit()
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{matched_schema}", public;'))
-    try:
-        await db_session.refresh(appt)
-    except Exception:
-        pass
-    return appt
+        await t_sess.flush()
+        await t_sess.refresh(appt)
+        await t_sess.commit()
+        if update_data.status in ("CANCELLED", "RESCHEDULED"):
+            await _send_appointment_whatsapp_update(appt, update_data.status, db_session, matched_schema)
+        return appt
 
 
 @router.put("/{appointment_id}", response_model=AppointmentOut)
@@ -293,46 +353,66 @@ async def update_appointment(
     db_session: AsyncSession = Depends(get_db)
 ):
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    appt, matched_schema = await find_appointment_and_schema(appointment_id, db_session, preferred_schema=tenant_schema)
-    if not appt:
+    found_appt, matched_schema = await find_appointment_and_schema(
+        appointment_id,
+        db_session,
+        preferred_schema=tenant_schema,
+        allow_all_schemas=(current_user.role == "SUPER_ADMIN")
+    )
+    if not found_appt:
         raise HTTPException(status_code=404, detail="Appointment not found")
 
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{matched_schema}", public;'))
+    async with open_session_for_schema(matched_schema) as t_sess:
+        appt = (await t_sess.execute(select(Appointment).where(Appointment.id == appointment_id))).scalar_one_or_none()
+        if not appt:
+            raise HTTPException(status_code=404, detail="Appointment not found")
 
-    if payload.patient_name is not None:
-        appt.patient_name = payload.patient_name.strip()
-    if payload.mobile_number is not None:
-        appt.mobile_number = payload.mobile_number.strip()
-    if payload.status is not None:
-        appt.status = payload.status
+        if payload.patient_name is not None:
+            appt.patient_name = payload.patient_name.strip()
+        if payload.mobile_number is not None:
+            appt.mobile_number = payload.mobile_number.strip()
+        if payload.status is not None:
+            appt.status = payload.status
+        if payload.notes is not None:
+            appt.notes = payload.notes.strip() or None
 
-    if payload.doctor_id is not None:
-        appt.doctor_id = payload.doctor_id
-        # Look up doctor name
-        doc_stmt = select(Doctor).where(Doctor.id == payload.doctor_id)
-        doc = (await db_session.execute(doc_stmt)).scalar_one_or_none()
-        if doc:
-            appt.doctor_name = doc.name
+        if payload.doctor_id is not None:
+            appt.doctor_id = payload.doctor_id
+            doc_stmt = select(Doctor).where(Doctor.id == payload.doctor_id)
+            doc = (await t_sess.execute(doc_stmt)).scalar_one_or_none()
+            if doc:
+                appt.doctor_name = doc.name
 
-    date_changed = payload.appointment_date is not None and payload.appointment_date != appt.appointment_date
-    slot_changed = payload.time_slot is not None and payload.time_slot != appt.time_slot
+        date_changed = payload.appointment_date is not None and payload.appointment_date != appt.appointment_date
+        slot_changed = payload.time_slot is not None and payload.time_slot != appt.time_slot
 
-    if payload.appointment_date is not None:
-        appt.appointment_date = payload.appointment_date
-    if payload.time_slot is not None:
-        appt.time_slot = payload.time_slot
+        if payload.appointment_date is not None:
+            appt.appointment_date = payload.appointment_date
+        if payload.time_slot is not None:
+            appt.time_slot = payload.time_slot
 
-    if date_changed or slot_changed:
-        appt.appointment_datetime = db.parse_slot_to_utc(appt.appointment_date, appt.time_slot)
-        appt.reminder_sent = False
+        if date_changed or slot_changed:
+            if appt.status in ("CONFIRMED", "RESCHEDULED"):
+                clash = (await t_sess.execute(
+                    select(Appointment.id).where(
+                        and_(
+                            Appointment.doctor_id == appt.doctor_id,
+                            Appointment.appointment_date == appt.appointment_date,
+                            Appointment.time_slot == appt.time_slot,
+                            Appointment.status.in_(["CONFIRMED", "COMPLETED", "RESCHEDULED"]),
+                            Appointment.id != appt.id,
+                        )
+                    )
+                )).scalar_one_or_none()
+                if clash:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"The slot {appt.time_slot} on {appt.appointment_date} is already booked."
+                    )
+            appt.appointment_datetime = db.parse_slot_to_utc(appt.appointment_date, appt.time_slot)
+            appt.reminder_sent = False
 
-    await db_session.flush()
-    await db_session.commit()
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{matched_schema}", public;'))
-    try:
-        await db_session.refresh(appt)
-    except Exception:
-        pass
-    return appt
+        await t_sess.flush()
+        await t_sess.refresh(appt)
+        await t_sess.commit()
+        return appt

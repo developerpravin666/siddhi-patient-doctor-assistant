@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { 
   Calendar, 
   Plus, 
@@ -11,13 +11,17 @@ import {
   Edit3, 
   RefreshCw, 
   AlertCircle,
-  CalendarDays
+  CalendarDays,
+  Pause,
+  Download
 } from 'lucide-react';
 import { useOutletContext, useNavigate } from 'react-router-dom';
-import { Appointment, UserRole, AdminUser, AppContextType } from '../types';
-import { getAppointments, updateAppointmentStatus } from '../api/client';
+import { Appointment, Doctor, UserRole, AdminUser, AppContextType } from '../types';
+import { getAppointments, getDoctors, updateAppointmentStatus } from '../api/client';
 import { DataTable, ColumnDef } from '../components/DataTable';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { useConfirm } from '../context/ConfirmationContext';
+import { exportToCsv } from '../utils/csvExport';
 
 interface AppointmentsProps {
   appointments?: Appointment[];
@@ -74,8 +78,10 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
   const [fromDate, setFromDate] = useState<string>(todayStr);
   const [toDate, setToDate] = useState<string>(todayStr);
 
-  // Status & Search & Sorting & Pagination state
+  // Status & Doctor & Search & Sorting & Pagination state
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [doctorFilter, setDoctorFilter] = useState('ALL');
+  const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [sortKey, setSortKey] = useState<string | null>('appointment_date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -94,11 +100,29 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const confirm = useConfirm();
 
+  // Auto-Refresh state (Requirements 5 & 6)
+  const [autoRefreshMinutes, setAutoRefreshMinutes] = useState<number>(() => {
+    const saved = localStorage.getItem('siddhi_appointments_auto_refresh');
+    return saved !== null ? parseInt(saved, 10) : 5;
+  });
+  const [isActionInProgress, setIsActionInProgress] = useState<boolean>(false);
+  const [isManualPaused, setIsManualPaused] = useState<boolean>(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<Date>(new Date());
+  const timerRef = useRef<any>(null);
+
+  // Load doctors list for filter dropdown
+  useEffect(() => {
+    getDoctors()
+      .then((docs) => setDoctors(docs))
+      .catch((err) => console.warn('Failed to load doctors for filter:', err));
+  }, []);
+
   // Fetch appointments from backend with parameters
   const fetchAppointments = useCallback(async (overrides?: {
     fromDate?: string;
     toDate?: string;
     statusFilter?: string;
+    doctorFilter?: string;
     search?: string;
     sortKey?: string | null;
     sortDir?: 'asc' | 'desc';
@@ -114,6 +138,7 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
       const effFromDate = overrides?.fromDate !== undefined ? overrides.fromDate : fromDate;
       const effToDate = overrides?.toDate !== undefined ? overrides.toDate : toDate;
       const effStatus = overrides?.statusFilter !== undefined ? overrides.statusFilter : statusFilter;
+      const effDoctor = overrides?.doctorFilter !== undefined ? overrides.doctorFilter : doctorFilter;
       const effSearch = overrides?.search !== undefined ? overrides.search : searchTerm;
       const effSortKey = overrides?.sortKey !== undefined ? overrides.sortKey : sortKey;
       const effSortDir = overrides?.sortDir !== undefined ? overrides.sortDir : sortDir;
@@ -124,6 +149,7 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
       if (effFromDate) params.from_date = effFromDate;
       if (effToDate) params.to_date = effToDate;
       if (effStatus && effStatus !== 'ALL') params.status = effStatus;
+      if (effDoctor && effDoctor !== 'ALL') params.doctor_id = effDoctor;
 
       if (effMode === 'server') {
         if (effSearch) params.search = effSearch;
@@ -142,7 +168,33 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
     } finally {
       setLoading(false);
     }
-  }, [gridMode, fromDate, toDate, statusFilter, searchTerm, sortKey, sortDir, page, pageSize]);
+  }, [gridMode, fromDate, toDate, statusFilter, doctorFilter, searchTerm, sortKey, sortDir, page, pageSize]);
+
+  // Auto-refresh interval lifecycle (Requirements 5 & 6)
+  useEffect(() => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+
+    if (autoRefreshMinutes <= 0 || isActionInProgress || isManualPaused) {
+      return;
+    }
+
+    const intervalMs = autoRefreshMinutes * 60 * 1000;
+    timerRef.current = setInterval(() => {
+      if (document.hidden) return;
+      fetchAppointments();
+      setLastRefreshedAt(new Date());
+    }, intervalMs);
+
+    return () => {
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, [autoRefreshMinutes, isActionInProgress, isManualPaused, fetchAppointments]);
 
   // Initial load on mount or when dates/status changes
   useEffect(() => {
@@ -152,6 +204,7 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
   }, [fromDate, toDate, statusFilter, gridMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleRefresh = () => {
+    setLastRefreshedAt(new Date());
     if (props.onRefresh) {
       props.onRefresh();
     } else {
@@ -220,6 +273,7 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
   };
 
   const handleStatusChange = async (id: string, newStatus: string, patientName?: string) => {
+    setIsActionInProgress(true); // Pause auto-refresh while action/dialog is active
     if (newStatus === 'CANCELLED') {
       const ok = await confirm({
         title: 'Cancel Patient Appointment',
@@ -229,7 +283,10 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
         cancelText: 'Keep Appointment',
         variant: 'warning',
       });
-      if (!ok) return;
+      if (!ok) {
+        setIsActionInProgress(false); // Resume auto-refresh
+        return;
+      }
     }
     try {
       await updateAppointmentStatus(id, { status: newStatus });
@@ -237,6 +294,8 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
       handleRefresh();
     } catch (err: any) {
       showToast(err.response?.data?.detail || 'Failed to update appointment status', 'error');
+    } finally {
+      setIsActionInProgress(false); // Restart auto-refresh
     }
   };
 
@@ -344,7 +403,10 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
         <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
           {canEdit && (
             <button
-              onClick={() => navigate(`/appointments/${appt.id}/edit`)}
+              onClick={() => {
+                setIsActionInProgress(true);
+                navigate(`/appointments/${appt.id}/edit`);
+              }}
               className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-indigo-600 transition"
               title="Edit Appointment"
             >
@@ -524,42 +586,151 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
         searchTerm={searchTerm}
         onParamsChange={handleDataTableParamsChange}
         extraFilters={
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-xs font-semibold text-slate-400 flex items-center gap-1 mr-1">
-              <Filter className="w-3.5 h-3.5" /> Status:
-            </span>
-            {['ALL', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'RESCHEDULED'].map((st) => (
-              <button
-                key={st}
-                onClick={() => {
-                  setStatusFilter(st);
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="w-52">
+              <SearchableSelect
+                size="sm"
+                placeholder="All Doctors"
+                searchPlaceholder="Search doctor..."
+                value={doctorFilter}
+                onChange={(val) => {
+                  const nextDoc = val || 'ALL';
+                  setDoctorFilter(nextDoc);
                   setPage(1);
-                  fetchAppointments({ statusFilter: st, page: 1 });
+                  fetchAppointments({ doctorFilter: nextDoc, page: 1 });
                 }}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition whitespace-nowrap ${
-                  statusFilter === st
-                    ? 'bg-indigo-600 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {st}
-              </button>
-            ))}
+                options={[
+                  { value: 'ALL', label: 'All Doctors' },
+                  ...doctors.map((d) => ({
+                    value: d.id,
+                    label: d.name,
+                    subLabel: d.specialty,
+                  })),
+                ]}
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-xs font-semibold text-slate-400 flex items-center gap-1 mr-1">
+                <Filter className="w-3.5 h-3.5" /> Status:
+              </span>
+              {['ALL', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'RESCHEDULED'].map((st) => (
+                <button
+                  key={st}
+                  onClick={() => {
+                    setStatusFilter(st);
+                    setPage(1);
+                    fetchAppointments({ statusFilter: st, page: 1 });
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition whitespace-nowrap ${
+                    statusFilter === st
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
           </div>
         }
         actionButton={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Auto-Refresh Dropdown & Interval Selector (Requirements 5 & 6) */}
+            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-xs">
+              <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <span className="text-slate-500 font-medium hidden sm:inline whitespace-nowrap">Auto-refresh:</span>
+              <div className="w-24">
+                <SearchableSelect
+                  size="sm"
+                  searchable={false}
+                  value={autoRefreshMinutes}
+                  onChange={(val) => {
+                    const num = Number(val);
+                    setAutoRefreshMinutes(num);
+                    localStorage.setItem('siddhi_appointments_auto_refresh', String(num));
+                  }}
+                  options={[
+                    { value: 0, label: 'Off' },
+                    { value: 1, label: '1 min' },
+                    { value: 5, label: '5 mins' },
+                    { value: 10, label: '10 mins' },
+                    { value: 15, label: '15 mins' },
+                    { value: 30, label: '30 mins' },
+                  ]}
+                  buttonClassName="bg-white border-slate-200 font-semibold"
+                />
+              </div>
+
+              {autoRefreshMinutes > 0 && (
+                <>
+                  {isActionInProgress || isManualPaused ? (
+                    <button
+                      onClick={() => setIsManualPaused(false)}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 hover:bg-amber-200 transition"
+                      title="Auto-refresh paused. Click to resume."
+                    >
+                      <Pause className="w-2.5 h-2.5 text-amber-600" />
+                      <span>Paused</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => setIsManualPaused(true)}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 hover:bg-emerald-200 transition"
+                      title={`Auto-refresh active (every ${autoRefreshMinutes}m). Click to pause.`}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                      <span>Live</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Export CSV Button */}
+            <button
+              type="button"
+              onClick={() =>
+                exportToCsv(
+                  `appointments-${fromDate || 'all'}.csv`,
+                  ['Date', 'Time Slot', 'Patient Name', 'Mobile', 'Doctor', 'Clinic', 'Status', 'Notes'],
+                  appointments.map((a) => [
+                    a.appointment_date,
+                    a.time_slot,
+                    a.patient_name,
+                    a.mobile_number,
+                    a.doctor_name,
+                    a.clinic_name,
+                    a.status,
+                    a.notes || '',
+                  ])
+                )
+              }
+              disabled={appointments.length === 0}
+              className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition disabled:opacity-40 inline-flex items-center gap-1.5 text-xs font-semibold"
+              title="Export visible appointments to CSV"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Export</span>
+            </button>
+
+            {/* Manual Refresh Button */}
             <button
               onClick={handleRefresh}
               disabled={loading}
               className="p-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 transition disabled:opacity-50"
-              title="Refresh Appointments"
+              title={`Refresh Appointments (Last updated: ${lastRefreshedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`}
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-indigo-600' : ''}`} />
             </button>
+
+            {/* Book Appointment Button */}
             {canCreate && (
               <button
-                onClick={() => navigate('/appointments/new')}
+                onClick={() => {
+                  setIsActionInProgress(true);
+                  navigate('/appointments/new');
+                }}
                 className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm transition shadow-sm flex items-center gap-2"
               >
                 <Plus className="w-4 h-4" /> Book Patient Appointment

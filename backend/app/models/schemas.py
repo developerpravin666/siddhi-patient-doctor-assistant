@@ -37,6 +37,33 @@ class AdminUserUpdate(BaseModel):
     password: Optional[str] = None
 
 
+class UserProfileUpdate(BaseModel):
+    full_name: Optional[str] = None
+    password: Optional[str] = None
+
+
+class ForgotPasswordRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=50)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=10)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class ClinicSignupRequest(BaseModel):
+    clinic_name: str = Field(..., min_length=2, max_length=100)
+    owner_name: str = Field(..., min_length=2, max_length=100)
+    owner_email: str = Field(..., min_length=5, max_length=100)
+    owner_phone: str = Field(..., min_length=10, max_length=20)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
 class AdminUserOut(BaseModel):
     id: str
     username: str
@@ -61,9 +88,13 @@ class TenantCreate(BaseModel):
     owner_name: Optional[str] = Field(None, description="Doctor / Owner Full Name")
     owner_phone: Optional[str] = None
     owner_email: Optional[str] = None
-    admin_username: Optional[str] = Field(None, description="Initial Clinic Admin username for Doctor/Owner")
     admin_password: Optional[str] = Field(None, description="Initial Clinic Admin password")
     status: str = "ACTIVE"
+    subscription_plan: str = "TRIAL"
+    subscription_days: int = 14
+    db_type: str = Field("POSTGRESQL", description="POSTGRESQL or SQLITE")
+    sqlite_db_path: Optional[str] = None
+    backup_frequency: str = Field("NONE", description="NONE, DAILY, WEEKLY, MONTHLY")
 
 
 class TenantUpdate(BaseModel):
@@ -72,6 +103,10 @@ class TenantUpdate(BaseModel):
     owner_phone: Optional[str] = None
     owner_email: Optional[str] = None
     status: Optional[str] = None
+    db_type: Optional[str] = Field(None, description="POSTGRESQL or SQLITE")
+    sqlite_db_path: Optional[str] = None
+    migrate_data: bool = Field(True, description="Copy existing tenant data when switching DB engine")
+    backup_frequency: Optional[str] = Field(None, description="NONE, DAILY, WEEKLY, MONTHLY")
 
 
 class TenantOut(BaseModel):
@@ -81,10 +116,169 @@ class TenantOut(BaseModel):
     owner_name: Optional[str] = None
     owner_phone: Optional[str] = None
     owner_email: Optional[str] = None
-    admin_username: Optional[str] = None
     status: str
+    db_type: str = "POSTGRESQL"
+    sqlite_db_path: Optional[str] = None
+    backup_frequency: str = "NONE"
+    last_backup_at: Optional[datetime] = None
+    last_backup_file: Optional[str] = None
+    subscription_plan: str = "TRIAL"
+    subscription_status: str = "ACTIVE"
+    subscription_start_date: Optional[datetime] = None
+    subscription_end_date: Optional[datetime] = None
+    max_doctors: int = 5
+    max_staff: int = 10
+    monthly_price: int = 0
+    billing_notes: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class SubscriptionPlanConfigOut(BaseModel):
+    id: str
+    plan_key: str
+    display_name: str
+    description: Optional[str] = None
+    monthly_price: int
+    max_doctors: int
+    max_staff: int
+    trial_days: int
+    discount_3m_pct: int
+    discount_1y_pct: int
+    is_active: bool
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class SubscriptionPlanConfigUpdate(BaseModel):
+    display_name: Optional[str] = Field(None, min_length=2, max_length=60)
+    description: Optional[str] = Field(None, max_length=255)
+    monthly_price: Optional[int] = Field(None, ge=0, le=1000000)
+    max_doctors: Optional[int] = Field(None, ge=1, le=1000)
+    max_staff: Optional[int] = Field(None, ge=1, le=5000)
+    trial_days: Optional[int] = Field(None, ge=1, le=365)
+    discount_3m_pct: Optional[int] = Field(None, ge=0, le=90)
+    discount_1y_pct: Optional[int] = Field(None, ge=0, le=90)
+    is_active: Optional[bool] = None
+
+
+class EnquiryCreate(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=100)
+    clinic_name: Optional[str] = Field(None, max_length=120)
+    email: str = Field(..., min_length=5, max_length=120)
+    phone: str = Field(..., min_length=10, max_length=30)
+    message: str = Field(..., min_length=5, max_length=2000)
+
+
+class EnquiryOut(BaseModel):
+    id: str
+    full_name: str
+    clinic_name: Optional[str] = None
+    email: str
+    phone: str
+    message: str
+    status: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class SubscriptionUpdate(BaseModel):
+    subscription_plan: Optional[str] = Field(None, description="TRIAL, BASIC, PRO, ENTERPRISE")
+    subscription_status: Optional[str] = Field(None, description="ACTIVE, INACTIVE, EXPIRED, SUSPENDED")
+    subscription_start_date: Optional[datetime] = None
+    subscription_end_date: Optional[datetime] = None
+    max_doctors: Optional[int] = Field(None, ge=1, le=500)
+    max_staff: Optional[int] = Field(None, ge=1, le=1000)
+    monthly_price: Optional[int] = Field(None, ge=0)
+    billing_notes: Optional[str] = None
+
+
+class SubscriptionRenewRequest(BaseModel):
+    days: int = Field(30, ge=1, le=3650)
+    subscription_plan: Optional[str] = None
+
+
+class SubscriptionOut(BaseModel):
+    tenant_id: str
+    clinic_name: str
+    schema_name: str
+    owner_name: Optional[str] = None
+    owner_phone: Optional[str] = None
+    owner_email: Optional[str] = None
+    subscription_plan: str = "TRIAL"
+    subscription_status: str = "ACTIVE"
+    subscription_start_date: Optional[datetime] = None
+    subscription_end_date: Optional[datetime] = None
+    days_remaining: Optional[int] = None
+    max_doctors: int = 5
+    max_staff: int = 10
+    active_doctors_count: int = 0
+    active_staff_count: int = 0
+    monthly_price: int = 0
+    billing_notes: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class SubscriptionInvoiceOut(BaseModel):
+    id: str
+    tenant_id: str
+    clinic_name: str
+    invoice_number: str
+    plan: str
+    amount: int
+    currency: str
+    status: str
+    payment_method: str
+    payment_reference: Optional[str] = None
+    period_start: datetime
+    period_end: datetime
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class BillingUpgradeRequest(BaseModel):
+    subscription_plan: str = Field(..., description="BASIC, PRO, ENTERPRISE")
+    months: int = Field(1, ge=1, le=24)
+    payment_method: str = Field("ONLINE", max_length=30)
+    payment_reference: Optional[str] = Field(None, max_length=100)
+
+
+class BillingSummaryOut(BaseModel):
+    tenant_id: str
+    clinic_name: str
+    subscription_plan: str
+    subscription_status: str
+    subscription_start_date: Optional[datetime] = None
+    subscription_end_date: Optional[datetime] = None
+    days_remaining: Optional[int] = None
+    max_doctors: int
+    max_staff: int
+    active_doctors_count: int
+    active_staff_count: int
+    monthly_price: int
+    invoices: List[SubscriptionInvoiceOut] = []
+
+
+class AuditLogOut(BaseModel):
+    id: str
+    actor_username: str
+    actor_role: str
+    tenant_id: Optional[str] = None
+    action: str
+    entity_type: str
+    entity_id: Optional[str] = None
+    details: Optional[str] = None
+    created_at: datetime
 
     class Config:
         from_attributes = True
@@ -134,6 +328,7 @@ class AppointmentOut(BaseModel):
     time_slot: str
     appointment_datetime: datetime
     status: str
+    notes: Optional[str] = None
     reminder_sent: bool
     reminder_sent_at: Optional[datetime] = None
     created_at: datetime
@@ -182,10 +377,12 @@ class DoctorCreate(BaseModel):
     specialty: Optional[str] = None
     specialties: Optional[List[str]] = None
     available_days: str = "Mon,Tue,Wed,Thu,Fri,Sat"
+    leave_dates: Optional[str] = None
     morning_slots: Optional[str] = None
     evening_slots: Optional[str] = None
     slot_duration_minutes: int = 15
     is_active: bool = True
+    confirm_duplicate: bool = False
 
 
 class DoctorUpdate(BaseModel):
@@ -193,6 +390,7 @@ class DoctorUpdate(BaseModel):
     specialty: Optional[str] = None
     specialties: Optional[List[str]] = None
     available_days: Optional[str] = None
+    leave_dates: Optional[str] = None
     morning_slots: Optional[str] = None
     evening_slots: Optional[str] = None
     slot_duration_minutes: Optional[int] = None
@@ -209,6 +407,7 @@ class DoctorOut(BaseModel):
     name: str
     specialty: str
     available_days: str
+    leave_dates: Optional[str] = None
     morning_slots: Optional[str] = None
     evening_slots: Optional[str] = None
     slot_duration_minutes: int
@@ -331,13 +530,14 @@ class WhatsAppConfigOut(BaseModel):
 class WhatsAppTestRequest(BaseModel):
     test_mobile_number: str
     message: Optional[str] = "Hello from Siddhi Appointment Assistant! This is a test message to confirm your WhatsApp Business API configuration."
+    use_template: bool = Field(False, description="Whether to dispatch pre-approved hello_world template to bypass 24h window")
 
 
 # -----------------------------------------------------------------------------
 # WhatsApp Webhook & Simulator Schemas
 # -----------------------------------------------------------------------------
 class SimulatorChatRequest(BaseModel):
-    phone_number: str = "919823012345"
+    phone_number: str = "919009368666"
     message_text: str
     clinic_id: Optional[str] = None
 
@@ -347,3 +547,20 @@ class SimulatorChatResponse(BaseModel):
     session_state: Dict[str, Any]
     detected_intent: Optional[str] = None
     tools_executed: List[str] = []
+
+
+class WebhookEventOut(BaseModel):
+    id: str
+    event_type: str
+    sender_phone: Optional[str] = None
+    recipient_phone_id: Optional[str] = None
+    message_id: Optional[str] = None
+    message_body: Optional[str] = None
+    status: str
+    error_message: Optional[str] = None
+    raw_payload: Optional[Dict[str, Any]] = None
+    headers: Optional[Dict[str, Any]] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True

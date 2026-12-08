@@ -69,17 +69,31 @@ class Tenant(Base):
     owner_phone: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     owner_email: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE")  # ACTIVE, SUSPENDED
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Subscription fields
+    subscription_plan: Mapped[str] = mapped_column(String(30), default="TRIAL")  # TRIAL, BASIC, PRO, ENTERPRISE
+    subscription_status: Mapped[str] = mapped_column(String(20), default="ACTIVE")  # ACTIVE, INACTIVE, EXPIRED, SUSPENDED
+    subscription_start_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=True)
+    subscription_end_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    max_doctors: Mapped[int] = mapped_column(Integer, default=5)
+    max_staff: Mapped[int] = mapped_column(Integer, default=10)
+    monthly_price: Mapped[int] = mapped_column(Integer, default=0)
+    billing_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Per-tenant Database & Automated Excel Backup Settings
+    db_type: Mapped[str] = mapped_column(String(20), default="POSTGRESQL")  # POSTGRESQL, SQLITE
+    sqlite_db_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    backup_frequency: Mapped[str] = mapped_column(String(20), default="NONE")  # NONE, DAILY, WEEKLY, MONTHLY
+    last_backup_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_backup_file: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
-
-    clinics: Mapped[List["Clinic"]] = relationship("Clinic", back_populates="tenant", cascade="all, delete-orphan")
 
 
 class Clinic(Base):
     __tablename__ = "clinics"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
-    tenant_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("tenants.id"), nullable=True, default=None)
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, default=None, index=True)
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     address: Mapped[str] = mapped_column(String(255), nullable=False)
     phone: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
@@ -93,7 +107,6 @@ class Clinic(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
-    tenant: Mapped["Tenant"] = relationship("Tenant", back_populates="clinics")
     doctors: Mapped[List["Doctor"]] = relationship("Doctor", back_populates="clinic", cascade="all, delete-orphan")
     appointments: Mapped[List["Appointment"]] = relationship("Appointment", back_populates="clinic")
 
@@ -106,6 +119,7 @@ class Doctor(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     specialty: Mapped[str] = mapped_column(String(255), nullable=False)
     available_days: Mapped[str] = mapped_column(String(100), nullable=False)
+    leave_dates: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # Comma-separated YYYY-MM-DD
     morning_slots: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     evening_slots: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     slot_duration_minutes: Mapped[int] = mapped_column(Integer, default=30)
@@ -154,6 +168,7 @@ class Appointment(Base):
     appointment_datetime: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
 
     status: Mapped[str] = mapped_column(String(25), default="CONFIRMED")  # CONFIRMED, COMPLETED, CANCELLED, RESCHEDULED
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     reminder_sent: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     reminder_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -180,3 +195,99 @@ class AdminUser(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class WebhookEvent(Base):
+    """
+    Stores every incoming Meta WhatsApp Cloud API webhook event (messages, delivery/read statuses, errors)
+    for auditing, analytics, and debugging by Super Admin.
+    Stored globally in the public schema.
+    """
+    __tablename__ = "webhook_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    event_type: Mapped[str] = mapped_column(String(50), default="message", index=True)  # message, status, delivery, failed, etc.
+    sender_phone: Mapped[Optional[str]] = mapped_column(String(30), nullable=True, index=True)
+    recipient_phone_id: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
+    message_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    message_body: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(30), default="PROCESSED", index=True)  # PROCESSED, IGNORED, DUPLICATE, FAILED, STATUS_UPDATE
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    raw_payload: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    headers: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+
+class SubscriptionInvoice(Base):
+    """
+    Stores subscription billing invoices & payment references in the public schema.
+    """
+    __tablename__ = "subscription_invoices"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    clinic_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    invoice_number: Mapped[str] = mapped_column(String(40), unique=True, nullable=False, index=True)
+    plan: Mapped[str] = mapped_column(String(30), nullable=False)
+    amount: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str] = mapped_column(String(10), default="INR")
+    status: Mapped[str] = mapped_column(String(20), default="PAID")  # PAID, PENDING, FAILED
+    payment_method: Mapped[str] = mapped_column(String(30), default="ONLINE")
+    payment_reference: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+
+class AuditLog(Base):
+    """
+    Tracks administrative and clinical security events in the public schema.
+    """
+    __tablename__ = "audit_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    actor_username: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    actor_role: Mapped[str] = mapped_column(String(30), nullable=False)
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    action: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    entity_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    entity_id: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
+    details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+
+class SubscriptionPlanConfig(Base):
+    """
+    Super Admin configurable subscription plans, limits, pricing, and multi-month discounts.
+    Stored in public schema.
+    """
+    __tablename__ = "subscription_plans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    plan_key: Mapped[str] = mapped_column(String(30), unique=True, nullable=False, index=True)
+    display_name: Mapped[str] = mapped_column(String(60), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    monthly_price: Mapped[int] = mapped_column(Integer, default=0)
+    max_doctors: Mapped[int] = mapped_column(Integer, default=5)
+    max_staff: Mapped[int] = mapped_column(Integer, default=10)
+    trial_days: Mapped[int] = mapped_column(Integer, default=30)
+    discount_3m_pct: Mapped[int] = mapped_column(Integer, default=10)
+    discount_1y_pct: Mapped[int] = mapped_column(Integer, default=10)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class Enquiry(Base):
+    """
+    Stores public website contact/sales enquiries in the public schema.
+    """
+    __tablename__ = "enquiries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    full_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    clinic_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    email: Mapped[str] = mapped_column(String(120), nullable=False)
+    phone: Mapped[str] = mapped_column(String(30), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="NEW", index=True)  # NEW, CONTACTED, CLOSED
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)

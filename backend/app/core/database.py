@@ -1,5 +1,7 @@
 import logging
+import os
 import re
+from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Dict, Any, Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
@@ -7,6 +9,8 @@ from sqlalchemy.orm import DeclarativeBase
 from app.core.config import settings
 
 logger = logging.getLogger("database")
+_sqlite_engines: Dict[str, Any] = {}
+_sqlite_session_makers: Dict[str, async_sessionmaker] = {}
 
 
 def create_engine_instance(db_url: str):
@@ -26,6 +30,7 @@ def create_engine_instance(db_url: str):
             "pool_timeout": settings.DB_POOL_TIMEOUT,
             "pool_recycle": settings.DB_POOL_RECYCLE,
             "pool_pre_ping": True,  # Auto-reconnect broken/stale connections
+            "connect_args": {"timeout": 3},
         })
 
     return create_async_engine(db_url, **engine_kwargs)
@@ -61,7 +66,9 @@ def sanitize_schema_name(name: str) -> str:
     """
     Sanitizes schema name to a safe PostgreSQL identifier (lowercase, alphanumeric + underscore).
     """
-    cleaned = re.sub(r'[^a-zA-Z0-9_]', '_', name.strip().lower())
+    cleaned = re.sub(r'[^a-zA-Z0-9_]', '_', (name or "public").strip().lower())
+    if cleaned == "public":
+        return "public"
     if not (cleaned.startswith("clinic_") or cleaned.startswith("tenant_")):
         cleaned = f"clinic_{cleaned}"
     # PostgreSQL schema identifier limit is 63 characters
@@ -113,7 +120,7 @@ async def provision_tenant_schema(schema_name: str, eng=None) -> str:
             address VARCHAR(255) NOT NULL,
             phone VARCHAR(30),
             timezone VARCHAR(50) DEFAULT 'Asia/Kolkata',
-            consultation_hours VARCHAR(255),
+            consultation_hours TEXT,
             whatsapp_phone_number_id VARCHAR(50),
             whatsapp_business_account_id VARCHAR(50),
             whatsapp_access_token TEXT,
@@ -129,6 +136,7 @@ async def provision_tenant_schema(schema_name: str, eng=None) -> str:
             name VARCHAR(100) NOT NULL,
             specialty TEXT NOT NULL,
             available_days VARCHAR(100) NOT NULL,
+            leave_dates TEXT,
             morning_slots TEXT,
             evening_slots TEXT,
             slot_duration_minutes INTEGER DEFAULT 30,
@@ -167,6 +175,7 @@ async def provision_tenant_schema(schema_name: str, eng=None) -> str:
             time_slot VARCHAR(20) NOT NULL,
             appointment_datetime TIMESTAMP WITH TIME ZONE NOT NULL,
             status VARCHAR(25) DEFAULT 'CONFIRMED',
+            notes TEXT,
             reminder_sent BOOLEAN DEFAULT FALSE,
             reminder_sent_at TIMESTAMP WITH TIME ZONE,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -201,6 +210,8 @@ async def provision_tenant_schema(schema_name: str, eng=None) -> str:
             f'ALTER TABLE "{safe_schema}".patients ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT \'ACTIVE\';',
             f'ALTER TABLE "{safe_schema}".patients ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;',
             f'ALTER TABLE "{safe_schema}".appointments ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(36);',
+            f'ALTER TABLE "{safe_schema}".appointments ADD COLUMN IF NOT EXISTS notes TEXT;',
+            f'ALTER TABLE "{safe_schema}".doctors ADD COLUMN IF NOT EXISTS leave_dates TEXT;',
         ]
         for m_stmt in schema_migrations:
             try:
@@ -214,18 +225,131 @@ async def provision_tenant_schema(schema_name: str, eng=None) -> str:
     return safe_schema
 
 
+def resolve_tenant_sqlite_path(schema_name: str, custom_path: Optional[str] = None) -> str:
+    """
+    Resolves a safe local SQLite file path for a tenant.
+    """
+    safe_schema = sanitize_schema_name(schema_name)
+    if custom_path and custom_path.strip():
+        raw = custom_path.strip()
+        if not raw.endswith(".db"):
+            raw = f"{raw}.db"
+        return os.path.abspath(raw)
+    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data", "tenants"))
+    os.makedirs(base_dir, exist_ok=True)
+    return os.path.join(base_dir, f"{safe_schema}.db")
+
+
+def get_sqlite_session_maker(sqlite_path: str) -> async_sessionmaker:
+    abs_path = os.path.abspath(sqlite_path)
+    os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+    if abs_path not in _sqlite_session_makers:
+        url = f"sqlite+aiosqlite:///{abs_path.replace(chr(92), '/')}"
+        eng = create_async_engine(url, echo=settings.DB_ECHO, future=True)
+        _sqlite_engines[abs_path] = eng
+        _sqlite_session_makers[abs_path] = async_sessionmaker(
+            bind=eng,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            autocommit=False,
+            autoflush=False,
+        )
+    return _sqlite_session_makers[abs_path]
+
+
+async def provision_tenant_sqlite(sqlite_path: str) -> str:
+    """
+    Provisions a local SQLite database file for a tenant with all clinical tables.
+    """
+    abs_path = os.path.abspath(sqlite_path)
+    get_sqlite_session_maker(abs_path)
+    eng = _sqlite_engines[abs_path]
+    async with eng.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    logger.info(f"Provisioned local SQLite database for tenant at: {abs_path}")
+    return abs_path
+
+
+@asynccontextmanager
+async def open_tenant_session(
+    schema_name: str,
+    db_type: str = "POSTGRESQL",
+    sqlite_db_path: Optional[str] = None,
+) -> AsyncGenerator[AsyncSession, None]:
+    """
+    Opens an AsyncSession routed either to the tenant's dedicated local SQLite file
+    or to the tenant's dedicated PostgreSQL schema.
+    """
+    if (db_type or "POSTGRESQL").upper() == "SQLITE":
+        target_path = resolve_tenant_sqlite_path(schema_name, sqlite_db_path)
+        await provision_tenant_sqlite(target_path)
+        maker = get_sqlite_session_maker(target_path)
+        async with maker() as session:
+            try:
+                yield session
+            finally:
+                await session.close()
+    else:
+        async with AsyncSessionLocal() as session:
+            try:
+                if is_postgres():
+                    safe_schema = sanitize_schema_name(schema_name)
+                    await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
+                yield session
+            finally:
+                await session.close()
+
+
+def session_is_postgres(session: AsyncSession) -> bool:
+    """Returns True if the given AsyncSession is bound to PostgreSQL."""
+    try:
+        bind = session.get_bind()
+        return getattr(getattr(bind, "dialect", None), "name", "") == "postgresql"
+    except Exception:
+        return False
+
+
+async def get_tenant_db_meta(schema_name: str) -> tuple[str, Optional[str]]:
+    """
+    Looks up (db_type, sqlite_db_path) for a tenant schema in public.tenants.
+    """
+    safe_schema = sanitize_schema_name(schema_name)
+    try:
+        async with AsyncSessionLocal() as meta_sess:
+            if is_postgres():
+                await meta_sess.execute(text("SET search_path TO public;"))
+            row = (await meta_sess.execute(
+                text("SELECT db_type, sqlite_db_path FROM public.tenants WHERE schema_name = :s LIMIT 1;")
+                if is_postgres() else
+                text("SELECT db_type, sqlite_db_path FROM tenants WHERE schema_name = :s LIMIT 1;"),
+                {"s": safe_schema},
+            )).first()
+            if row:
+                return ((row[0] or "POSTGRESQL").upper(), row[1])
+    except Exception:
+        pass
+    return ("POSTGRESQL", None)
+
+
+@asynccontextmanager
+async def open_session_for_schema(schema_name: str) -> AsyncGenerator[AsyncSession, None]:
+    """
+    Opens an AsyncSession routed automatically to the tenant's configured DB
+    (local SQLite file when db_type='SQLITE', or PostgreSQL schema otherwise).
+    """
+    safe_schema = sanitize_schema_name(schema_name)
+    db_type, sqlite_path = await get_tenant_db_meta(safe_schema)
+    async with open_tenant_session(safe_schema, db_type=db_type, sqlite_db_path=sqlite_path) as session:
+        yield session
+
+
 async def get_db_for_tenant(tenant_schema: str = "clinic_default") -> AsyncGenerator[AsyncSession, None]:
     """
-    Yields an async database session configured with PostgreSQL search_path set to tenant_schema.
+    Yields an async database session routed to either the tenant's local SQLite file
+    (when db_type='SQLITE') or its PostgreSQL schema (search_path).
     """
-    async with AsyncSessionLocal() as session:
-        try:
-            if is_postgres():
-                safe_schema = sanitize_schema_name(tenant_schema)
-                await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
-            yield session
-        finally:
-            await session.close()
+    async with open_session_for_schema(tenant_schema) as session:
+        yield session
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
@@ -262,7 +386,10 @@ async def init_db():
                 # Create public tables in public schema
                 await conn.execute(text('SET search_path TO public;'))
                 
-                # Ensure core public tables exist
+                # Ensure ONLY core shared/common tables exist in public schema
+                # (tenants, admin_users, specializations, webhook_events)
+                # All clinical entity tables (clinics, doctors, patients, appointments)
+                # are strictly isolated within each tenant's dedicated PostgreSQL schema.
                 public_ddl = """
                     CREATE TABLE IF NOT EXISTS public.tenants (
                         id VARCHAR(36) PRIMARY KEY,
@@ -272,6 +399,20 @@ async def init_db():
                         owner_phone VARCHAR(30),
                         owner_email VARCHAR(100),
                         status VARCHAR(20) DEFAULT 'ACTIVE',
+                        is_active BOOLEAN DEFAULT TRUE,
+                        subscription_plan VARCHAR(30) DEFAULT 'TRIAL',
+                        subscription_status VARCHAR(20) DEFAULT 'ACTIVE',
+                        subscription_start_date TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                        subscription_end_date TIMESTAMP WITH TIME ZONE,
+                        max_doctors INTEGER DEFAULT 5,
+                        max_staff INTEGER DEFAULT 10,
+                        monthly_price INTEGER DEFAULT 0,
+                        billing_notes TEXT,
+                        db_type VARCHAR(20) DEFAULT 'POSTGRESQL',
+                        sqlite_db_path VARCHAR(255),
+                        backup_frequency VARCHAR(20) DEFAULT 'NONE',
+                        last_backup_at TIMESTAMP WITH TIME ZONE,
+                        last_backup_file VARCHAR(255),
                         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
                         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                     );
@@ -299,72 +440,78 @@ async def init_db():
                         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                     );
 
-                    CREATE TABLE IF NOT EXISTS public.clinics (
+                    CREATE TABLE IF NOT EXISTS public.webhook_events (
                         id VARCHAR(36) PRIMARY KEY,
-                        tenant_id VARCHAR(36) REFERENCES public.tenants(id) ON DELETE CASCADE,
-                        name VARCHAR(150) NOT NULL,
-                        address VARCHAR(255) NOT NULL,
-                        phone VARCHAR(30),
-                        timezone VARCHAR(50) DEFAULT 'Asia/Kolkata',
-                        consultation_hours VARCHAR(255),
-                        whatsapp_phone_number_id VARCHAR(50),
-                        whatsapp_business_account_id VARCHAR(50),
-                        whatsapp_access_token TEXT,
-                        whatsapp_verify_token VARCHAR(100),
-                        bot_config JSON,
-                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                        event_type VARCHAR(50) DEFAULT 'message',
+                        sender_phone VARCHAR(30),
+                        recipient_phone_id VARCHAR(50),
+                        message_id VARCHAR(100),
+                        message_body TEXT,
+                        status VARCHAR(30) DEFAULT 'PROCESSED',
+                        error_message TEXT,
+                        raw_payload JSON,
+                        headers JSON,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                     );
+                    CREATE INDEX IF NOT EXISTS idx_webhook_events_created_at ON public.webhook_events (created_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_webhook_events_sender_phone ON public.webhook_events (sender_phone);
 
-                    CREATE TABLE IF NOT EXISTS public.doctors (
+                    CREATE TABLE IF NOT EXISTS public.subscription_invoices (
                         id VARCHAR(36) PRIMARY KEY,
-                        clinic_id VARCHAR(36) NOT NULL,
-                        name VARCHAR(100) NOT NULL,
-                        specialty TEXT NOT NULL,
-                        available_days VARCHAR(100) NOT NULL,
-                        morning_slots TEXT,
-                        evening_slots TEXT,
-                        slot_duration_minutes INTEGER DEFAULT 30,
-                        is_active BOOLEAN DEFAULT TRUE,
-                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-                    );
-
-                    CREATE TABLE IF NOT EXISTS public.patients (
-                        id VARCHAR(36) PRIMARY KEY,
-                        tenant_id VARCHAR(36),
-                        full_name VARCHAR(120) NOT NULL,
-                        mobile_number VARCHAR(20) NOT NULL,
-                        email VARCHAR(100),
-                        gender VARCHAR(20),
-                        age INTEGER,
-                        address VARCHAR(255),
-                        status VARCHAR(20) DEFAULT 'ACTIVE',
-                        is_active BOOLEAN DEFAULT TRUE,
-                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-                    );
-
-                    CREATE TABLE IF NOT EXISTS public.appointments (
-                        id VARCHAR(36) PRIMARY KEY,
-                        tenant_id VARCHAR(36),
-                        clinic_id VARCHAR(36) NOT NULL,
-                        doctor_id VARCHAR(36),
-                        patient_id VARCHAR(36),
-                        patient_name VARCHAR(120) NOT NULL,
-                        mobile_number VARCHAR(20) NOT NULL,
-                        doctor_name VARCHAR(100) NOT NULL,
+                        tenant_id VARCHAR(36) NOT NULL,
                         clinic_name VARCHAR(150) NOT NULL,
-                        clinic_address VARCHAR(255),
-                        appointment_date VARCHAR(15) NOT NULL,
-                        time_slot VARCHAR(20) NOT NULL,
-                        appointment_datetime TIMESTAMP WITH TIME ZONE NOT NULL,
-                        status VARCHAR(25) DEFAULT 'CONFIRMED',
-                        reminder_sent BOOLEAN DEFAULT FALSE,
-                        reminder_sent_at TIMESTAMP WITH TIME ZONE,
-                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                        invoice_number VARCHAR(40) UNIQUE NOT NULL,
+                        plan VARCHAR(30) NOT NULL,
+                        amount INTEGER DEFAULT 0,
+                        currency VARCHAR(10) DEFAULT 'INR',
+                        status VARCHAR(20) DEFAULT 'PAID',
+                        payment_method VARCHAR(30) DEFAULT 'ONLINE',
+                        payment_reference VARCHAR(100),
+                        period_start TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                        period_end TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_sub_invoices_tenant ON public.subscription_invoices (tenant_id);
+
+                    CREATE TABLE IF NOT EXISTS public.audit_logs (
+                        id VARCHAR(36) PRIMARY KEY,
+                        actor_username VARCHAR(50) NOT NULL,
+                        actor_role VARCHAR(30) NOT NULL,
+                        tenant_id VARCHAR(36),
+                        action VARCHAR(80) NOT NULL,
+                        entity_type VARCHAR(50) NOT NULL,
+                        entity_id VARCHAR(60),
+                        details TEXT,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON public.audit_logs (created_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS public.subscription_plans (
+                        id VARCHAR(36) PRIMARY KEY,
+                        plan_key VARCHAR(30) UNIQUE NOT NULL,
+                        display_name VARCHAR(60) NOT NULL,
+                        description VARCHAR(255),
+                        monthly_price INTEGER DEFAULT 0,
+                        max_doctors INTEGER DEFAULT 5,
+                        max_staff INTEGER DEFAULT 10,
+                        trial_days INTEGER DEFAULT 30,
+                        discount_3m_pct INTEGER DEFAULT 10,
+                        discount_1y_pct INTEGER DEFAULT 10,
+                        is_active BOOLEAN DEFAULT TRUE,
                         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                     );
+
+                    CREATE TABLE IF NOT EXISTS public.enquiries (
+                        id VARCHAR(36) PRIMARY KEY,
+                        full_name VARCHAR(100) NOT NULL,
+                        clinic_name VARCHAR(120),
+                        email VARCHAR(120) NOT NULL,
+                        phone VARCHAR(30) NOT NULL,
+                        message TEXT NOT NULL,
+                        status VARCHAR(20) DEFAULT 'NEW',
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON public.enquiries (created_at DESC);
                 """
                 for p_stmt in public_ddl.split(";"):
                     p_cleaned = p_stmt.strip()
@@ -378,12 +525,22 @@ async def init_db():
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS owner_name VARCHAR(100);",
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS owner_phone VARCHAR(30);",
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS owner_email VARCHAR(100);",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS subscription_plan VARCHAR(30) DEFAULT 'TRIAL';",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS subscription_status VARCHAR(20) DEFAULT 'ACTIVE';",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS subscription_start_date TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP;",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS subscription_end_date TIMESTAMP WITH TIME ZONE;",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS max_doctors INTEGER DEFAULT 5;",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS max_staff INTEGER DEFAULT 10;",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS monthly_price INTEGER DEFAULT 0;",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS billing_notes TEXT;",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS db_type VARCHAR(20) DEFAULT 'POSTGRESQL';",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS sqlite_db_path VARCHAR(255);",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS backup_frequency VARCHAR(20) DEFAULT 'NONE';",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS last_backup_at TIMESTAMP WITH TIME ZONE;",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS last_backup_file VARCHAR(255);",
                     "ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS permissions JSON;",
                     "ALTER TABLE public.admin_users ALTER COLUMN role DROP DEFAULT;",
-                    "ALTER TABLE public.clinics ADD COLUMN IF NOT EXISTS whatsapp_business_account_id VARCHAR(50);",
-                    "ALTER TABLE public.clinics ADD COLUMN IF NOT EXISTS whatsapp_access_token TEXT;",
-                    "ALTER TABLE public.clinics ADD COLUMN IF NOT EXISTS whatsapp_verify_token VARCHAR(100);",
-                    "ALTER TABLE public.clinics ADD COLUMN IF NOT EXISTS bot_config JSON;",
                 ]
                 for p_mig in public_migrations:
                     try:
@@ -392,7 +549,15 @@ async def init_db():
                     except Exception:
                         pass
 
-                # Auto-migrate all active tenant schemas to ensure TEXT slots and specializations
+                # Remove any legacy tenant-only clinical tables if they were ever created in public schema
+                for legacy_tbl in ["appointments", "doctors", "patients", "clinics"]:
+                    try:
+                        async with conn.begin_nested():
+                            await conn.execute(text(f'DROP TABLE IF EXISTS public."{legacy_tbl}" CASCADE;'))
+                    except Exception:
+                        pass
+
+                # Auto-migrate all active tenant schemas to ensure latest columns & types
                 try:
                     t_res = await conn.execute(text("SELECT schema_name FROM public.tenants;"))
                     for row in t_res.fetchall():
@@ -401,7 +566,9 @@ async def init_db():
                             f'ALTER TABLE "{s_name}".doctors ALTER COLUMN specialty TYPE TEXT;',
                             f'ALTER TABLE "{s_name}".doctors ALTER COLUMN morning_slots TYPE TEXT;',
                             f'ALTER TABLE "{s_name}".doctors ALTER COLUMN evening_slots TYPE TEXT;',
+                            f'ALTER TABLE "{s_name}".doctors ADD COLUMN IF NOT EXISTS leave_dates TEXT;',
                             f'ALTER TABLE "{s_name}".clinics ALTER COLUMN consultation_hours TYPE TEXT;',
+                            f'ALTER TABLE "{s_name}".appointments ADD COLUMN IF NOT EXISTS notes TEXT;',
                         ]:
                             try:
                                 async with conn.begin_nested():
@@ -443,7 +610,7 @@ async def init_db():
                         await conn.execute(text('SET search_path TO public;'))
                         public_tables = [
                             Base.metadata.tables[t]
-                            for t in ["tenants", "admin_users", "specializations", "clinics", "doctors", "patients", "appointments"]
+                            for t in ["tenants", "admin_users", "specializations", "webhook_events", "subscription_invoices", "audit_logs", "subscription_plans", "enquiries"]
                             if t in Base.metadata.tables
                         ]
                         if public_tables:
