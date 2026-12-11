@@ -24,6 +24,7 @@ from app.api.v1.webhook import router as webhook_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.appointments import router as appointments_router
 from app.api.v1.admin import router as admin_router
+from app.api.v1.ai_chat import router as ai_chat_router
 
 # Initialize application-wide daily text file logging
 setup_logging(log_level=settings.LOG_LEVEL, log_dir=settings.LOG_DIR, retention_days=settings.LOG_RETENTION_DAYS)
@@ -167,6 +168,7 @@ app.include_router(webhook_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(appointments_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
+app.include_router(ai_chat_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["Health"])

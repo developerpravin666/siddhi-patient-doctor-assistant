@@ -791,4 +791,22 @@ export const updateEnquiryStatusApi = async (id: string, status: string): Promis
   return res.data;
 };
 
+export interface AIChatQueryResponse {
+  reply: string;
+  api_called: string;
+  endpoint: string;
+  params: Record<string, any>;
+  count?: number | null;
+  data?: any;
+  mode: string;
+}
+
+export const queryAiChatbot = async (
+  message: string,
+  history?: Array<{ role: string; content: string }>
+): Promise<AIChatQueryResponse> => {
+  const res = await api.post('/api/v1/ai-chat/query', { message, history });
+  return res.data;
+};
+
 export default api;
