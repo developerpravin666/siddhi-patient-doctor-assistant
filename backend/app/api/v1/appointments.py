@@ -10,6 +10,7 @@ from app.models.schemas import AppointmentOut, AppointmentCreate, AppointmentUpd
 from app.services.database_service import db
 from app.tools.appointment_tools import get_available_slots
 from app.api.v1.auth import get_current_admin, get_optional_admin, require_permission, resolve_user_tenant_schema
+from app.core.tenant_context import get_tenant_override
 
 router = APIRouter(prefix="/appointments", tags=["Appointments"])
 logger = logging.getLogger("appointments_api")
@@ -80,8 +81,14 @@ async def list_appointments(
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
     safe_schema = sanitize_schema_name(tenant_schema) if tenant_schema and tenant_schema != "public" else None
 
-    # Determine schemas to check
+    # Determine schemas to check:
+    # - Non-Super Admin: strictly their own tenant schema
+    # - Super Admin with selected tenant (X-Tenant-ID/X-Tenant-Schema): ONLY that tenant schema
+    # - Super Admin with "All Clinics" (no override): all active tenant schemas
+    super_admin_override = get_tenant_override() if current_user.role == "SUPER_ADMIN" else None
     if current_user.role != "SUPER_ADMIN" and safe_schema:
+        schemas_to_check = [safe_schema]
+    elif current_user.role == "SUPER_ADMIN" and super_admin_override and safe_schema:
         schemas_to_check = [safe_schema]
     else:
         schemas_to_check = [safe_schema] if safe_schema else []

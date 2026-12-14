@@ -9,7 +9,7 @@ export const AuditLogsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(10);
   const [totalCount, setTotalCount] = useState(0);
 
   const fetchLogs = useCallback(async (overrides?: { search?: string; page?: number; pageSize?: number }) => {

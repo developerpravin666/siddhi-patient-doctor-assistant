@@ -15,7 +15,8 @@ import {
   Radio,
   ShieldCheck,
   Mail,
-  Calculator
+  Calculator,
+  X
 } from 'lucide-react';
 import { UserRole, AdminUser } from '../types';
 
@@ -38,6 +39,9 @@ interface SidebarProps {
   pendingRemindersCount?: number;
   currentUser?: AdminUser | null;
   userRole?: UserRole;
+  isDesktopOpen?: boolean;
+  isMobileOpen?: boolean;
+  onCloseMobile?: () => void;
 }
 
 interface NavItemConfig {
@@ -58,7 +62,10 @@ interface NavSectionConfig {
 export const Sidebar: React.FC<SidebarProps> = ({ 
   pendingRemindersCount = 0,
   currentUser,
-  userRole = 'RECEPTIONIST'
+  userRole = 'RECEPTIONIST',
+  isDesktopOpen = true,
+  isMobileOpen = false,
+  onCloseMobile
 }) => {
   // Navigation Sections dynamically built based on Role & Permissions
   const getSections = (): NavSectionConfig[] => {
@@ -313,42 +320,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const sections = getSections();
 
   return (
-    <aside className="w-64 bg-slate-900 text-slate-300 flex flex-col shrink-0 min-h-[calc(100vh-65px)] border-r border-slate-800">
-      <div className="p-4 flex-1 space-y-6 overflow-y-auto">
-        {/* Role Portal Label */}
-        <div className="px-3 py-1 flex items-center justify-between">
-          <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-            {userRole === 'SUPER_ADMIN' && 'Super Admin Portal'}
-            {userRole === 'CLINIC_ADMIN' && 'Clinic Doctor Portal'}
-            {userRole === 'RECEPTIONIST' && 'Front Desk Portal'}
-          </p>
-        </div>
+    <>
+      {isMobileOpen && (
+        <div
+          onClick={onCloseMobile}
+          className="fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-xs md:hidden"
+          aria-hidden="true"
+        />
+      )}
 
-        {/* Grouped Sections */}
-        {sections.map((section, sIdx) => {
-          const visibleItems = section.items.filter((item) => item.isVisible);
-          if (visibleItems.length === 0) return null;
+      <aside
+        className={`bg-slate-900 text-slate-300 flex flex-col shrink-0 border-slate-800 transition-all duration-200 fixed inset-y-0 left-0 z-50 w-64 md:static md:min-h-[calc(100vh-61px)] ${
+          isMobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
+        } ${isDesktopOpen ? 'md:w-64 md:border-r' : 'md:w-0 md:overflow-hidden md:border-r-0'}`}
+      >
+        <div className="p-4 flex-1 space-y-6 overflow-y-auto w-64">
+          {/* Role Portal Label */}
+          <div className="px-3 py-1 flex items-center justify-between">
+            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+              {userRole === 'SUPER_ADMIN' && 'Super Admin Portal'}
+              {userRole === 'CLINIC_ADMIN' && 'Clinic Doctor Portal'}
+              {userRole === 'RECEPTIONIST' && 'Front Desk Portal'}
+            </p>
+            {onCloseMobile && (
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                className="md:hidden p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                aria-label="Close Sidebar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
 
-          return (
-            <div key={sIdx} className="space-y-1">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-3.5 pb-1">
-                {section.title}
-              </p>
+          {/* Grouped Sections */}
+          {sections.map((section, sIdx) => {
+            const visibleItems = section.items.filter((item) => item.isVisible);
+            if (visibleItems.length === 0) return null;
 
-              {visibleItems.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <NavLink
-                    key={item.id}
-                    to={item.path}
-                    className={({ isActive }) =>
-                      `w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                        isActive
-                          ? 'bg-brand-600 text-white shadow-md shadow-brand-700/30'
-                          : 'hover:bg-slate-800 hover:text-white text-slate-400'
-                      }`
-                    }
-                  >
+            return (
+              <div key={sIdx} className="space-y-1">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-3.5 pb-1">
+                  {section.title}
+                </p>
+
+                {visibleItems.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <NavLink
+                      key={item.id}
+                      to={item.path}
+                      onClick={() => onCloseMobile?.()}
+                      className={({ isActive }) =>
+                        `w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
+                          isActive
+                            ? 'bg-brand-600 text-white shadow-md shadow-brand-700/30'
+                            : 'hover:bg-slate-800 hover:text-white text-slate-400'
+                        }`
+                      }
+                    >
                     {({ isActive }) => (
                       <>
                         <div className="flex items-center space-x-3">
@@ -377,7 +408,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* WhatsApp Scheduler Status Indicator in Sidebar */}
-      <div className="p-4 border-t border-slate-800/80 bg-slate-950/40">
+      <div className="p-4 border-t border-slate-800/80 bg-slate-950/40 w-64">
         <div className="rounded-xl p-3 bg-slate-800/50 border border-slate-800 space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="flex items-center gap-1.5 text-slate-400 font-medium">
@@ -401,5 +432,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </p>
       </div>
     </aside>
+    </>
   );
 };

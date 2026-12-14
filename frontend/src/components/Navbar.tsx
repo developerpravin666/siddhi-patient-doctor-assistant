@@ -10,7 +10,11 @@ import {
   ChevronDown, 
   Check, 
   RotateCcw,
-  KeyRound
+  KeyRound,
+  Menu,
+  X,
+  PanelLeftClose,
+  PanelLeftOpen
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { AdminUser, Tenant } from '../types';
@@ -20,12 +24,18 @@ interface NavbarProps {
   clinicName?: string;
   currentUser?: AdminUser | null;
   onLogout: () => void;
+  onToggleSidebar?: () => void;
+  isSidebarOpen?: boolean;
+  isMobileSidebarOpen?: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
   clinicName = "Medical Clinic",
   currentUser,
-  onLogout
+  onLogout,
+  onToggleSidebar,
+  isSidebarOpen = true,
+  isMobileSidebarOpen = false
 }) => {
   const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
   const [tenants, setTenants] = useState<Tenant[]>([]);
@@ -118,23 +128,41 @@ export const Navbar: React.FC<NavbarProps> = ({
     : clinicName;
 
   return (
-    <header className="bg-white border-b border-slate-200 sticky top-0 z-30 px-6 py-2.5 flex items-center justify-between shadow-xs">
-      <div className="flex items-center space-x-3">
-        <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-600 to-emerald-400 flex items-center justify-center text-white shadow-md shadow-brand-500/20">
-          <Stethoscope className="w-5 h-5" />
+    <header className="bg-white border-b border-slate-200 sticky top-0 z-30 px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 shadow-xs">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        {onToggleSidebar && (
+          <button
+            type="button"
+            onClick={onToggleSidebar}
+            title="Toggle Left Sidebar"
+            aria-label="Toggle Left Sidebar"
+            className="p-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition shrink-0"
+          >
+            <span className="md:hidden flex items-center">
+              {isMobileSidebarOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </span>
+            <span className="hidden md:flex items-center">
+              {isSidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+            </span>
+          </button>
+        )}
+        <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-tr from-brand-600 to-emerald-400 flex items-center justify-center text-white shadow-md shadow-brand-500/20 shrink-0">
+          <Stethoscope className="w-4 h-4 sm:w-5 sm:h-5" />
         </div>
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center space-x-2">
-            <h1 className="font-bold text-slate-900 tracking-tight text-lg">{displayClinicName}</h1>
-            <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800">
+            <h1 className="font-bold text-slate-900 tracking-tight text-sm sm:text-lg truncate max-w-[140px] sm:max-w-xs">
+              {displayClinicName}
+            </h1>
+            <span className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800 shrink-0">
               <Sparkles className="w-3 h-3 text-emerald-600" /> Assistant Active
             </span>
           </div>
-          <p className="text-xs text-slate-500 font-medium">DPS Software Solutions &middot; Clinic Portal</p>
+          <p className="hidden sm:block text-xs text-slate-500 font-medium truncate">DPS Software Solutions &middot; Clinic Portal</p>
         </div>
       </div>
 
-      <div className="flex items-center space-x-3">
+      <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
         {/* Super Admin Tenant Context Switcher Dropdown */}
         {isSuperAdmin && (
           <div className="relative" ref={dropdownRef}>

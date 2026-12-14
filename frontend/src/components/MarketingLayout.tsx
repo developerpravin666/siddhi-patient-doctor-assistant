@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
-import { Stethoscope, ArrowRight, LogIn } from 'lucide-react';
+import { Stethoscope, ArrowRight, LogIn, Menu, X } from 'lucide-react';
 import { getStoredUser } from '../api/client';
 
 interface MarketingLayoutProps {
@@ -9,18 +9,19 @@ interface MarketingLayoutProps {
 
 export const MarketingLayout: React.FC<MarketingLayoutProps> = ({ children }) => {
   const storedUser = getStoredUser();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <Link to="/" className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-600 to-emerald-500 flex items-center justify-center text-white shadow-sm">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <Link to="/" className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-600 to-emerald-500 flex items-center justify-center text-white shadow-sm shrink-0">
               <Stethoscope className="w-5 h-5" />
             </div>
-            <div>
-              <p className="text-sm font-extrabold text-slate-900 leading-tight">DPS Software Solutions</p>
-              <p className="text-[11px] text-slate-500 font-medium">Clinic &amp; Patient Assistant</p>
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-extrabold text-slate-900 leading-tight truncate">DPS Software Solutions</p>
+              <p className="text-[10px] sm:text-[11px] text-slate-500 font-medium truncate">Clinic &amp; Patient Assistant</p>
             </div>
           </Link>
 
@@ -58,13 +59,39 @@ export const MarketingLayout: React.FC<MarketingLayoutProps> = ({ children }) =>
                   <span>Login</span>
                 </Link>
                 <Link to="/signup" className="ui-btn-primary">
-                  <span>Start Free Trial</span>
+                  <span className="hidden sm:inline">Start Free Trial</span>
+                  <span className="sm:hidden">Trial</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </Link>
               </>
             )}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="md:hidden p-2 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              aria-label="Toggle navigation menu"
+            >
+              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
           </div>
         </div>
+
+        {mobileMenuOpen && (
+          <nav className="md:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-1.5 text-xs font-semibold">
+            <NavLink to="/" end onClick={() => setMobileMenuOpen(false)} className={({ isActive }) => `block px-3 py-2 rounded-lg ${isActive ? 'bg-indigo-50 text-indigo-600' : 'text-slate-700 hover:bg-slate-50'}`}>
+              Home
+            </NavLink>
+            <NavLink to="/pricing" onClick={() => setMobileMenuOpen(false)} className={({ isActive }) => `block px-3 py-2 rounded-lg ${isActive ? 'bg-indigo-50 text-indigo-600' : 'text-slate-700 hover:bg-slate-50'}`}>
+              Plans &amp; Pricing
+            </NavLink>
+            <NavLink to="/about" onClick={() => setMobileMenuOpen(false)} className={({ isActive }) => `block px-3 py-2 rounded-lg ${isActive ? 'bg-indigo-50 text-indigo-600' : 'text-slate-700 hover:bg-slate-50'}`}>
+              About Us
+            </NavLink>
+            <NavLink to="/contact" onClick={() => setMobileMenuOpen(false)} className={({ isActive }) => `block px-3 py-2 rounded-lg ${isActive ? 'bg-indigo-50 text-indigo-600' : 'text-slate-700 hover:bg-slate-50'}`}>
+              Contact &amp; Enquiry
+            </NavLink>
+          </nav>
+        )}
       </header>
 
       <main className="flex-1">{children}</main>

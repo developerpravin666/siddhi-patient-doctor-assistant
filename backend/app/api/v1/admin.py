@@ -34,6 +34,7 @@ from app.models.schemas import (
     WebhookEventOut
 )
 from app.api.v1.auth import get_current_admin, get_optional_admin, require_roles, require_permission, resolve_user_tenant_schema
+from app.core.tenant_context import get_tenant_override
 from app.services.database_service import db
 
 router = APIRouter(prefix="/admin", tags=["Admin Management"])
@@ -98,6 +99,58 @@ async def _record_audit_log(
         logger.debug(f"Audit log skipped: {e}")
 
 
+async def _get_selected_super_admin_tenant(db_session: AsyncSession) -> Optional[Tenant]:
+    """Returns the Tenant selected by Super Admin via X-Tenant-ID/X-Tenant-Schema, or None for 'All Clinics'."""
+    override = get_tenant_override()
+    if not override:
+        return None
+    clean = str(override).strip()
+    if not clean or clean.upper() == "ALL":
+        return None
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    return (
+        await db_session.execute(
+            select(Tenant).where(or_(Tenant.id == clean, Tenant.schema_name == clean)).limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def _get_target_schemas(
+    current_user: AdminUser,
+    db_session: AsyncSession,
+    clinic_id: Optional[str] = None,
+) -> List[str]:
+    """
+    Returns [selected_schema] when Super Admin selected a specific tenant (or for non-Super Admin),
+    or all active tenant schemas when Super Admin selected 'All Clinics'.
+    """
+    if current_user.role != "SUPER_ADMIN":
+        ts = await resolve_user_tenant_schema(current_user, db_session)
+        return [sanitize_schema_name(ts or "clinic_default")]
+
+    if clinic_id:
+        c_schema = await resolve_schema_for_clinic(clinic_id, db_session)
+        if c_schema:
+            return [sanitize_schema_name(c_schema)]
+
+    selected_tenant = await _get_selected_super_admin_tenant(db_session)
+    if selected_tenant is not None:
+        return [sanitize_schema_name(selected_tenant.schema_name)]
+
+    schemas: List[str] = []
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    res = await db_session.execute(
+        select(Tenant.schema_name).where(Tenant.status == "ACTIVE").order_by(Tenant.created_at.asc())
+    )
+    for s_name in res.scalars().all():
+        safe = sanitize_schema_name(s_name)
+        if safe not in schemas:
+            schemas.append(safe)
+    return schemas or ["clinic_default"]
+
+
 @router.get("/stats")
 async def get_admin_dashboard_stats(
     current_user: AdminUser = Depends(require_permission("analytics", "view")),
@@ -106,9 +159,30 @@ async def get_admin_dashboard_stats(
     """
     Returns live KPIs: total appointments, today's appointments, confirmed,
     cancelled, active patients, doctors, and pending reminders.
+    When Super Admin selects 'All Clinics', aggregates across all active tenants;
+    otherwise filters to the selected tenant.
     """
-    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    return await db.get_stats(tenant_schema=tenant_schema)
+    schemas = await _get_target_schemas(current_user, db_session)
+    if len(schemas) == 1:
+        return await db.get_stats(tenant_schema=schemas[0])
+
+    agg = {
+        "total_appointments": 0,
+        "today_appointments": 0,
+        "confirmed_appointments": 0,
+        "cancelled_appointments": 0,
+        "total_patients": 0,
+        "total_doctors": 0,
+        "pending_reminders": 0,
+    }
+    for s_name in schemas:
+        try:
+            st = await db.get_stats(tenant_schema=s_name)
+            for k in agg:
+                agg[k] += int(st.get(k, 0) or 0)
+        except Exception:
+            continue
+    return agg
 
 
 # -----------------------------------------------------------------------------
@@ -598,7 +672,10 @@ async def list_subscriptions(
     if is_postgres():
         await db_session.execute(text("SET search_path TO public;"))
 
+    selected_tenant = await _get_selected_super_admin_tenant(db_session)
     stmt = select(Tenant).order_by(Tenant.created_at.desc())
+    if selected_tenant is not None:
+        stmt = stmt.where(Tenant.id == selected_tenant.id)
     tenants = (await db_session.execute(stmt)).scalars().all()
     now_utc = datetime.now(timezone.utc)
     results: List[Dict[str, Any]] = []
@@ -986,8 +1063,11 @@ async def list_audit_logs(
     if is_postgres():
         await db_session.execute(text("SET search_path TO public;"))
 
+    selected_tenant = await _get_selected_super_admin_tenant(db_session)
     stmt = select(AuditLog)
     conditions = []
+    if selected_tenant is not None:
+        conditions.append(AuditLog.tenant_id == selected_tenant.id)
     if search and search.strip():
         q = f"%{search.strip()}%"
         conditions.append(or_(
@@ -1071,6 +1151,10 @@ async def list_users(
         conditions.append(AdminUser.tenant_id == current_user.tenant_id)
     elif tenant_id:
         conditions.append(AdminUser.tenant_id == tenant_id)
+    else:
+        selected_tenant = await _get_selected_super_admin_tenant(db_session)
+        if selected_tenant is not None:
+            conditions.append(AdminUser.tenant_id == selected_tenant.id)
 
     if role and role != 'ALL':
         conditions.append(AdminUser.role == role.upper())
@@ -1368,27 +1452,13 @@ async def list_clinics(
     current_user: AdminUser = Depends(get_current_admin)
 ):
     clinics: List[Clinic] = []
-    if current_user.tenant_id or current_user.role != "SUPER_ADMIN":
-        tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    schemas_to_check = await _get_target_schemas(current_user, db_session)
+    for s_name in schemas_to_check:
         try:
-            async with open_session_for_schema(tenant_schema) as t_sess:
-                clinics = (await t_sess.execute(select(Clinic))).scalars().all()
-        except Exception:
-            clinics = []
-
-    if not clinics and current_user.role == "SUPER_ADMIN":
-        try:
-            if is_postgres():
-                await db_session.execute(text("SET search_path TO public;"))
-            res = await db_session.execute(select(Tenant.schema_name).where(Tenant.status == "ACTIVE").order_by(Tenant.created_at.asc()))
-            for s_name in res.scalars().all():
-                try:
-                    async with open_session_for_schema(s_name) as t_sess:
-                        for c in (await t_sess.execute(select(Clinic))).scalars().all():
-                            if not any(existing.id == c.id for existing in clinics):
-                                clinics.append(c)
-                except Exception:
-                    pass
+            async with open_session_for_schema(s_name) as t_sess:
+                for c in (await t_sess.execute(select(Clinic))).scalars().all():
+                    if not any(existing.id == c.id for existing in clinics):
+                        clinics.append(c)
         except Exception:
             pass
 
@@ -1586,30 +1656,7 @@ async def list_doctors(
     db_session: AsyncSession = Depends(get_db)
 ):
     doctors: List[Doctor] = []
-    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if clinic_id:
-        c_schema = await resolve_schema_for_clinic(clinic_id, db_session)
-        if c_schema:
-            tenant_schema = c_schema
-
-    safe_schema = sanitize_schema_name(tenant_schema) if tenant_schema and tenant_schema != "public" else None
-
-    if current_user.role != "SUPER_ADMIN" and safe_schema:
-        schemas_to_check = [safe_schema]
-    else:
-        schemas_to_check = [safe_schema] if safe_schema else []
-        if is_postgres():
-            try:
-                t_res = await db_session.execute(text("SELECT schema_name FROM public.tenants WHERE status='ACTIVE' ORDER BY created_at ASC;"))
-                for (s_name,) in t_res.fetchall():
-                    safe = sanitize_schema_name(s_name)
-                    if safe not in schemas_to_check:
-                        schemas_to_check.append(safe)
-            except Exception:
-                pass
-
-    if not schemas_to_check:
-        schemas_to_check = ["public"]
+    schemas_to_check = await _get_target_schemas(current_user, db_session, clinic_id=clinic_id)
 
     conditions = []
     if clinic_id:
@@ -1944,14 +1991,7 @@ async def list_patients(
     current_user: AdminUser = Depends(require_permission("patients", "view")),
     db_session: AsyncSession = Depends(get_db)
 ):
-    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if not tenant_schema or tenant_schema == "public":
-        tenant_schema = "clinic_default"
-
-    safe_schema = sanitize_schema_name(tenant_schema)
-
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
+    schemas_to_check = await _get_target_schemas(current_user, db_session)
 
     conditions = []
     if not is_postgres() and current_user.role != "SUPER_ADMIN" and current_user.tenant_id:
@@ -1983,30 +2023,39 @@ async def list_patients(
         calc_limit = limit
         calc_offset = offset or 0
 
-    try:
-        async with open_session_for_schema(safe_schema) as t_sess:
-            count_stmt = select(func.count(Patient.id))
-            if conditions:
-                count_stmt = count_stmt.where(and_(*conditions))
-            c_res = await t_sess.execute(count_stmt)
-            total_count = c_res.scalar_one_or_none() or 0
-            response.headers["X-Total-Count"] = str(total_count)
+    patients: List[Patient] = []
+    total_count = 0
+    for s_name in schemas_to_check:
+        try:
+            async with open_session_for_schema(s_name) as t_sess:
+                count_stmt = select(func.count(Patient.id))
+                if conditions:
+                    count_stmt = count_stmt.where(and_(*conditions))
+                c_res = await t_sess.execute(count_stmt)
+                total_count += c_res.scalar_one_or_none() or 0
 
-            stmt = select(Patient)
-            if conditions:
-                stmt = stmt.where(and_(*conditions))
-            stmt = stmt.order_by(order_clause)
-            if calc_limit is not None:
-                stmt = stmt.limit(calc_limit)
-            if calc_offset is not None:
-                stmt = stmt.offset(calc_offset)
+                stmt = select(Patient)
+                if conditions:
+                    stmt = stmt.where(and_(*conditions))
+                stmt = stmt.order_by(order_clause)
+                if calc_limit is not None and len(schemas_to_check) == 1:
+                    stmt = stmt.limit(calc_limit)
+                if calc_offset is not None and len(schemas_to_check) == 1:
+                    stmt = stmt.offset(calc_offset)
 
-            result = await t_sess.execute(stmt)
-            return result.scalars().all()
-    except Exception as e:
-        logger.warning(f"Error reading patients in schema '{safe_schema}': {e}")
-        response.headers["X-Total-Count"] = "0"
-        return []
+                result = await t_sess.execute(stmt)
+                for p in result.scalars().all():
+                    if not any(existing.id == p.id for existing in patients):
+                        patients.append(p)
+        except Exception:
+            continue
+
+    if len(schemas_to_check) > 1 and calc_limit is not None:
+        start_idx = calc_offset or 0
+        patients = patients[start_idx : start_idx + calc_limit]
+
+    response.headers["X-Total-Count"] = str(total_count)
+    return patients
 
 
 @router.get("/patients/{patient_id}", response_model=PatientOut)
