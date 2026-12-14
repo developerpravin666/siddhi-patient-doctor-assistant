@@ -2,7 +2,7 @@ import io
 import os
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Sequence, Tuple
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from sqlalchemy import select, text
@@ -370,8 +370,8 @@ def _norm_compare_val(val: Any) -> Any:
 
 def _compare_table_rows(
     table_label: str,
-    src_rows: List[Any],
-    dst_rows: List[Any],
+    src_rows: Sequence[Any],
+    dst_rows: Sequence[Any],
     compare_fields: List[str],
     name_fn,
     alt_key_attr: Optional[str] = None,
@@ -451,11 +451,11 @@ async def compare_tenant_databases(
         src_appts = (await src_sess.execute(select(Appointment))).scalars().all()
         src_users = (await src_sess.execute(select(AdminUser))).scalars().all()
 
-    dst_clinics: List[Clinic] = []
-    dst_doctors: List[Doctor] = []
-    dst_patients: List[Patient] = []
-    dst_appts: List[Appointment] = []
-    dst_users: List[AdminUser] = []
+    dst_clinics: Sequence[Clinic] = []
+    dst_doctors: Sequence[Doctor] = []
+    dst_patients: Sequence[Patient] = []
+    dst_appts: Sequence[Appointment] = []
+    dst_users: Sequence[AdminUser] = []
 
     target_exists = True
     if dst_type == "SQLITE" and resolved_sqlite and not os.path.exists(resolved_sqlite):
