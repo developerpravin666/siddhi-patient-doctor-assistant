@@ -145,6 +145,9 @@ export const DoctorForm: React.FC = () => {
   });
 
   const [clinicId, setClinicId] = useState<string>('');
+  const [showDoctorFee, setShowDoctorFee] = useState<boolean>(false);
+  const [consultationFee, setConsultationFee] = useState<string>('');
+  const [showFeeToPatient, setShowFeeToPatient] = useState<boolean>(true);
   const [leaveDatesList, setLeaveDatesList] = useState<string[]>([]);
   const [leaveDateInput, setLeaveDateInput] = useState<string>('');
   const [duplicateMatches, setDuplicateMatches] = useState<DoctorDuplicateMatch[]>([]);
@@ -185,6 +188,7 @@ export const DoctorForm: React.FC = () => {
 
         if (clinicList.length > 0) {
           setClinicId(clinicList[0].id);
+          setShowDoctorFee(Boolean(clinicList[0].bot_config?.show_doctor_fee));
         }
 
         if (isEditMode && id) {
@@ -211,6 +215,12 @@ export const DoctorForm: React.FC = () => {
             evening_slots: doc.evening_slots || '',
             is_active: doc.is_active,
           });
+          setConsultationFee(
+            doc.consultation_fee !== null && doc.consultation_fee !== undefined
+              ? String(doc.consultation_fee)
+              : ''
+          );
+          setShowFeeToPatient(doc.show_fee_to_patient !== false);
           setLeaveDatesList(
             doc.leave_dates
               ? doc.leave_dates.split(',').map((d) => d.trim()).filter(Boolean)
@@ -356,6 +366,11 @@ export const DoctorForm: React.FC = () => {
         slot_duration_minutes: formData.slot_duration_minutes,
         morning_slots: formData.morning_slots,
         evening_slots: formData.evening_slots,
+        consultation_fee:
+          showDoctorFee && consultationFee.trim() !== ''
+            ? Math.max(0, parseInt(consultationFee, 10) || 0)
+            : undefined,
+        show_fee_to_patient: showFeeToPatient,
         is_active: formData.is_active,
         clinic_id: clinicId,
       };
@@ -497,6 +512,46 @@ export const DoctorForm: React.FC = () => {
                 </label>
               </div>
             </div>
+
+            {showDoctorFee && (
+              <>
+                <div>
+                  <label className="ui-label">Consultation Fee (₹)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    placeholder="e.g. 500"
+                    value={consultationFee}
+                    onChange={(e) => setConsultationFee(e.target.value)}
+                    className="ui-input font-mono"
+                  />
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Controlled by &ldquo;Show Doctor Consultation Fee&rdquo; in Clinic Settings.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="ui-label">Patient Fee Visibility</label>
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none p-2.5 rounded-lg bg-slate-50 border border-slate-200 hover:bg-slate-100/70 transition">
+                    <input
+                      type="checkbox"
+                      checked={showFeeToPatient}
+                      onChange={(e) => setShowFeeToPatient(e.target.checked)}
+                      className="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <div>
+                      <span className="text-xs font-semibold text-slate-800 block">
+                        Show Consultation Fee to Patient
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        Uncheck to hide this doctor&apos;s fee on patient booking links.
+                      </span>
+                    </div>
+                  </label>
+                </div>
+              </>
+            )}
           </div>
         </div>
 

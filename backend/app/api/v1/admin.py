@@ -1556,6 +1556,10 @@ async def update_clinic(
             clinic.consultation_hours = payload.consultation_hours
         if payload.whatsapp_phone_number_id is not None:
             clinic.whatsapp_phone_number_id = payload.whatsapp_phone_number_id
+        if payload.bot_config is not None:
+            merged_cfg = dict(clinic.bot_config or {})
+            merged_cfg.update(payload.bot_config)
+            clinic.bot_config = merged_cfg
 
         await t_sess.flush()
         await t_sess.refresh(clinic)
@@ -1861,6 +1865,8 @@ async def create_doctor(
             morning_slots=payload.morning_slots.strip() if payload.morning_slots and payload.morning_slots.strip() else "09:00 AM,09:30 AM,10:00 AM,10:30 AM,11:00 AM,11:30 AM,12:00 PM,12:30 PM",
             evening_slots=payload.evening_slots.strip() if payload.evening_slots and payload.evening_slots.strip() else "04:00 PM,04:30 PM,05:00 PM,05:30 PM,06:00 PM,06:30 PM,07:00 PM",
             slot_duration_minutes=payload.slot_duration_minutes or 15,
+            consultation_fee=payload.consultation_fee,
+            show_fee_to_patient=payload.show_fee_to_patient if payload.show_fee_to_patient is not None else True,
             is_active=payload.is_active if payload.is_active is not None else True
         )
         t_sess.add(doctor)
@@ -1909,6 +1915,10 @@ async def update_doctor(
             doctor.evening_slots = payload.evening_slots
         if payload.slot_duration_minutes is not None:
             doctor.slot_duration_minutes = payload.slot_duration_minutes
+        if payload.consultation_fee is not None:
+            doctor.consultation_fee = payload.consultation_fee
+        if payload.show_fee_to_patient is not None:
+            doctor.show_fee_to_patient = payload.show_fee_to_patient
         if payload.is_active is not None:
             doctor.is_active = payload.is_active
 
@@ -2238,7 +2248,11 @@ async def update_whatsapp_config(
             raise HTTPException(status_code=404, detail="Clinic profile not found")
 
         if payload.whatsapp_phone_number_id is not None:
-            clinic.whatsapp_phone_number_id = payload.whatsapp_phone_number_id.strip()
+            clinic.whatsapp_phone_number_id = payload.whatsapp_phone_number_id
+        if payload.bot_config is not None:
+            merged_cfg = dict(clinic.bot_config or {})
+            merged_cfg.update(payload.bot_config)
+            clinic.bot_config = merged_cfg.strip()
         if payload.whatsapp_business_account_id is not None:
             clinic.whatsapp_business_account_id = payload.whatsapp_business_account_id.strip()
         if payload.whatsapp_access_token is not None:

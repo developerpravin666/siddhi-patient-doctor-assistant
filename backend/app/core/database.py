@@ -140,6 +140,8 @@ async def provision_tenant_schema(schema_name: str, eng=None) -> str:
             morning_slots TEXT,
             evening_slots TEXT,
             slot_duration_minutes INTEGER DEFAULT 30,
+            consultation_fee INTEGER,
+            show_fee_to_patient BOOLEAN DEFAULT TRUE,
             is_active BOOLEAN DEFAULT TRUE,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -212,6 +214,8 @@ async def provision_tenant_schema(schema_name: str, eng=None) -> str:
             f'ALTER TABLE "{safe_schema}".appointments ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(36);',
             f'ALTER TABLE "{safe_schema}".appointments ADD COLUMN IF NOT EXISTS notes TEXT;',
             f'ALTER TABLE "{safe_schema}".doctors ADD COLUMN IF NOT EXISTS leave_dates TEXT;',
+            f'ALTER TABLE "{safe_schema}".doctors ADD COLUMN IF NOT EXISTS consultation_fee INTEGER;',
+            f'ALTER TABLE "{safe_schema}".doctors ADD COLUMN IF NOT EXISTS show_fee_to_patient BOOLEAN DEFAULT TRUE;',
         ]
         for m_stmt in schema_migrations:
             try:
@@ -266,6 +270,14 @@ async def provision_tenant_sqlite(sqlite_path: str) -> str:
     eng = _sqlite_engines[abs_path]
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        try:
+            await conn.execute(text("ALTER TABLE doctors ADD COLUMN consultation_fee INTEGER;"))
+        except Exception:
+            pass
+        try:
+            await conn.execute(text("ALTER TABLE doctors ADD COLUMN show_fee_to_patient BOOLEAN DEFAULT 1;"))
+        except Exception:
+            pass
     logger.info(f"Provisioned local SQLite database for tenant at: {abs_path}")
     return abs_path
 
@@ -567,6 +579,8 @@ async def init_db():
                             f'ALTER TABLE "{s_name}".doctors ALTER COLUMN morning_slots TYPE TEXT;',
                             f'ALTER TABLE "{s_name}".doctors ALTER COLUMN evening_slots TYPE TEXT;',
                             f'ALTER TABLE "{s_name}".doctors ADD COLUMN IF NOT EXISTS leave_dates TEXT;',
+                            f'ALTER TABLE "{s_name}".doctors ADD COLUMN IF NOT EXISTS consultation_fee INTEGER;',
+                            f'ALTER TABLE "{s_name}".doctors ADD COLUMN IF NOT EXISTS show_fee_to_patient BOOLEAN DEFAULT TRUE;',
                             f'ALTER TABLE "{s_name}".clinics ALTER COLUMN consultation_hours TYPE TEXT;',
                             f'ALTER TABLE "{s_name}".appointments ADD COLUMN IF NOT EXISTS notes TEXT;',
                         ]:

@@ -480,6 +480,8 @@ export const createDoctor = async (data: {
   morning_slots?: string;
   evening_slots?: string;
   slot_duration_minutes?: number;
+  consultation_fee?: number | null;
+  show_fee_to_patient?: boolean;
   is_active?: boolean;
   confirm_duplicate?: boolean;
 }): Promise<Doctor> => {
@@ -831,6 +833,7 @@ export const getPublicBookingInfo = async (tenantSchema: string): Promise<{
     phone: string;
     timezone: string;
     consultation_hours: string;
+    show_doctor_fee?: boolean;
   };
   doctors: Array<{
     id: string;
@@ -841,6 +844,8 @@ export const getPublicBookingInfo = async (tenantSchema: string): Promise<{
     morning_slots?: string | null;
     evening_slots?: string | null;
     slot_duration_minutes?: number;
+    consultation_fee?: number | null;
+    show_fee_to_patient?: boolean;
   }>;
 }> => {
   const res = await api.get(`/api/v1/public/booking/${tenantSchema}/info`);

@@ -192,6 +192,7 @@ async def get_public_booking_info(
             "phone": clinic.phone if clinic else (tenant.owner_phone or ""),
             "timezone": clinic.timezone if clinic else "Asia/Kolkata",
             "consultation_hours": clinic.consultation_hours if clinic else "",
+            "show_doctor_fee": bool((clinic.bot_config or {}).get("show_doctor_fee", False)) if clinic else False,
         },
         "doctors": [
             {
@@ -203,6 +204,8 @@ async def get_public_booking_info(
                 "morning_slots": d.morning_slots,
                 "evening_slots": d.evening_slots,
                 "slot_duration_minutes": d.slot_duration_minutes,
+                "consultation_fee": d.consultation_fee if getattr(d, "show_fee_to_patient", True) else None,
+                "show_fee_to_patient": bool(getattr(d, "show_fee_to_patient", True)),
             }
             for d in doctors
         ],

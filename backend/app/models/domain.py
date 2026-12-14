@@ -123,6 +123,8 @@ class Doctor(Base):
     morning_slots: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     evening_slots: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     slot_duration_minutes: Mapped[int] = mapped_column(Integer, default=30)
+    consultation_fee: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=None)
+    show_fee_to_patient: Mapped[bool] = mapped_column(Boolean, default=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)

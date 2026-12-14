@@ -381,6 +381,8 @@ class DoctorCreate(BaseModel):
     morning_slots: Optional[str] = None
     evening_slots: Optional[str] = None
     slot_duration_minutes: int = 15
+    consultation_fee: Optional[int] = None
+    show_fee_to_patient: bool = True
     is_active: bool = True
     confirm_duplicate: bool = False
 
@@ -394,6 +396,8 @@ class DoctorUpdate(BaseModel):
     morning_slots: Optional[str] = None
     evening_slots: Optional[str] = None
     slot_duration_minutes: Optional[int] = None
+    consultation_fee: Optional[int] = None
+    show_fee_to_patient: Optional[bool] = None
     is_active: Optional[bool] = None
 
 
@@ -411,6 +415,8 @@ class DoctorOut(BaseModel):
     morning_slots: Optional[str] = None
     evening_slots: Optional[str] = None
     slot_duration_minutes: int
+    consultation_fee: Optional[int] = None
+    show_fee_to_patient: bool = True
     is_active: bool
     created_at: datetime
 
@@ -437,6 +443,7 @@ class ClinicUpdate(BaseModel):
     timezone: Optional[str] = None
     consultation_hours: Optional[str] = None
     whatsapp_phone_number_id: Optional[str] = None
+    bot_config: Optional[Dict[str, Any]] = None
 
 
 class ClinicOut(BaseModel):
@@ -448,6 +455,7 @@ class ClinicOut(BaseModel):
     timezone: str
     consultation_hours: Optional[str] = None
     whatsapp_phone_number_id: Optional[str] = None
+    bot_config: Optional[Dict[str, Any]] = None
     whatsapp_business_account_id: Optional[str] = None
     whatsapp_access_token: Optional[str] = None
     whatsapp_verify_token: Optional[str] = None

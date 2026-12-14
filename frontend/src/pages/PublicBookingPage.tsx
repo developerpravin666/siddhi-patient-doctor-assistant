@@ -40,9 +40,10 @@ export const PublicBookingPage: React.FC = () => {
     address: string;
     phone: string;
     consultation_hours: string;
+    show_doctor_fee?: boolean;
   } | null>(null);
   const [doctors, setDoctors] = useState<
-    Array<{ id: string; name: string; specialty: string; available_days: string }>
+    Array<{ id: string; name: string; specialty: string; available_days: string; consultation_fee?: number | null; show_fee_to_patient?: boolean }>
   >([]);
 
   // Patient Details
@@ -516,6 +517,12 @@ export const PublicBookingPage: React.FC = () => {
                   {doctors.map((d) => (
                     <option key={d.id} value={d.id}>
                       {d.name} ({d.specialty})
+                      {clinic?.show_doctor_fee &&
+                      d.show_fee_to_patient !== false &&
+                      d.consultation_fee !== null &&
+                      d.consultation_fee !== undefined
+                        ? ` — ₹${d.consultation_fee}`
+                        : ''}
                     </option>
                   ))}
                 </select>

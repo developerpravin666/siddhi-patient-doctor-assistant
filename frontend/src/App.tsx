@@ -64,272 +64,272 @@ export const App: React.FC = () => {
     <BrowserRouter>
       <ConfirmationProvider>
         <Routes>
-        {/* Public Marketing & Authentication Routes */}
-        <Route path="/" element={<HomeOrPortal />} />
-        <Route path="/pricing" element={<PricingPage />} />
-        <Route path="/about" element={<AboutPage />} />
-        <Route path="/contact" element={<ContactPage />} />
-        <Route path="/book/:tenantSchema" element={<PublicBookingPage />} />
-        <Route path="/login" element={<LoginView />} />
-        <Route path="/signup" element={<ClinicSignupPage />} />
-        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-        <Route path="/reset-password" element={<ResetPasswordPage />} />
+          {/* Public Marketing & Authentication Routes */}
+          <Route path="/" element={<HomeOrPortal />} />
+          <Route path="/pricing" element={<PricingPage />} />
+          <Route path="/about" element={<AboutPage />} />
+          <Route path="/contact" element={<ContactPage />} />
+          <Route path="/book/:tenantSchema" element={<PublicBookingPage />} />
+          <Route path="/login" element={<LoginView />} />
+          <Route path="/signup" element={<ClinicSignupPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
 
-        {/* Authenticated Application Routes wrapped in MainLayout */}
-        <Route
-          element={
-            <ProtectedRoute>
-              <MainLayout />
-            </ProtectedRoute>
-          }
-        >
-          <Route path="change-password" element={<ChangePasswordPage />} />
-
-          {/* Core Routed Pages */}
+          {/* Authenticated Application Routes wrapped in MainLayout */}
           <Route
-            path="dashboard"
             element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
-                <Dashboard />
+              <ProtectedRoute>
+                <MainLayout />
               </ProtectedRoute>
             }
-          />
+          >
+            <Route path="change-password" element={<ChangePasswordPage />} />
 
-          <Route
-            path="tenants"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
-                <TenantsManagement />
-              </ProtectedRoute>
-            }
-          />
+            {/* Core Routed Pages */}
+            <Route
+              path="dashboard"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
+                  <Dashboard />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="subscriptions"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
-                <SubscriptionsManagement />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="tenants"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                  <TenantsManagement />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="billing"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
-                <BillingPage />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="subscriptions"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                  <SubscriptionsManagement />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="audit-logs"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
-                <AuditLogsPage />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="billing"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
+                  <BillingPage />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="enquiries"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
-                <EnquiriesPage />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="audit-logs"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                  <AuditLogsPage />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="ai-calculator"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
-                <AICalculator />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="enquiries"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                  <EnquiriesPage />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="tenants/new"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
-                <TenantForm />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="ai-calculator"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                  <AICalculator />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="tenants/:id/edit"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
-                <TenantForm />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="tenants/new"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                  <TenantForm />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="users"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
-                <UsersManagement />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="tenants/:id/edit"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                  <TenantForm />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="users/new"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
-                <UserForm />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="users"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
+                  <UsersManagement />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="users/:id/edit"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
-                <UserForm />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="users/new"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
+                  <UserForm />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="appointments"
-            element={
-              <ProtectedRoute requiredScreen="appointments" requiredAction="view">
-                <Appointments />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="users/:id/edit"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
+                  <UserForm />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="appointments/new"
-            element={
-              <ProtectedRoute requiredScreen="appointments" requiredAction="create">
-                <AppointmentForm />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="appointments"
+              element={
+                <ProtectedRoute requiredScreen="appointments" requiredAction="view">
+                  <Appointments />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="appointments/:id/edit"
-            element={
-              <ProtectedRoute requiredScreen="appointments" requiredAction="edit">
-                <AppointmentForm />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="appointments/new"
+              element={
+                <ProtectedRoute requiredScreen="appointments" requiredAction="create">
+                  <AppointmentForm />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="simulator"
-            element={
-              <ProtectedRoute requiredScreen="simulator" requiredAction="view">
-                <WhatsAppSimulator />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="appointments/:id/edit"
+              element={
+                <ProtectedRoute requiredScreen="appointments" requiredAction="edit">
+                  <AppointmentForm />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="doctors"
-            element={
-              <ProtectedRoute requiredScreen="doctors" requiredAction="view">
-                <Doctors />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="simulator"
+              element={
+                <ProtectedRoute requiredScreen="simulator" requiredAction="view">
+                  <WhatsAppSimulator />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="doctors/new"
-            element={
-              <ProtectedRoute requiredScreen="doctors" requiredAction="create">
-                <DoctorForm />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="doctors"
+              element={
+                <ProtectedRoute requiredScreen="doctors" requiredAction="view">
+                  <Doctors />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="doctors/:id/edit"
-            element={
-              <ProtectedRoute requiredScreen="doctors" requiredAction="edit">
-                <DoctorForm />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="doctors/new"
+              element={
+                <ProtectedRoute requiredScreen="doctors" requiredAction="create">
+                  <DoctorForm />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="specializations"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
-                <SpecializationsManagement />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="doctors/:id/edit"
+              element={
+                <ProtectedRoute requiredScreen="doctors" requiredAction="edit">
+                  <DoctorForm />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="patients"
-            element={
-              <ProtectedRoute requiredScreen="patients" requiredAction="view">
-                <Patients />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="specializations"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
+                  <SpecializationsManagement />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="patients/new"
-            element={
-              <ProtectedRoute requiredScreen="patients" requiredAction="create">
-                <PatientForm />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="patients"
+              element={
+                <ProtectedRoute requiredScreen="patients" requiredAction="view">
+                  <Patients />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="patients/:id/edit"
-            element={
-              <ProtectedRoute requiredScreen="patients" requiredAction="edit">
-                <PatientForm />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="patients/new"
+              element={
+                <ProtectedRoute requiredScreen="patients" requiredAction="create">
+                  <PatientForm />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="whatsapp-config"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
-                <WhatsAppConfigPage />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="patients/:id/edit"
+              element={
+                <ProtectedRoute requiredScreen="patients" requiredAction="edit">
+                  <PatientForm />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="webhook-events"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
-                <WebhookEvents />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="whatsapp-config"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                  <WhatsAppConfigPage />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="settings"
-            element={
-              <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
-                <SettingsPage />
-              </ProtectedRoute>
-            }
-          />
-        </Route>
+            <Route
+              path="webhook-events"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                  <WebhookEvents />
+                </ProtectedRoute>
+              }
+            />
 
-        {/* Dedicated 401 Unauthorized / Access Denied Route */}
-        <Route path="/unauthorized" element={<UnauthorizedPage />} />
+            <Route
+              path="settings"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
+                  <SettingsPage />
+                </ProtectedRoute>
+              }
+            />
+          </Route>
 
-        {/* Dedicated 404 Not Found Catch-All Route */}
-        <Route path="*" element={<NotFoundPage />} />
-      </Routes>
-    </ConfirmationProvider>
-  </BrowserRouter>
-);
+          {/* Dedicated 401 Unauthorized / Access Denied Route */}
+          <Route path="/unauthorized" element={<UnauthorizedPage />} />
+
+          {/* Dedicated 404 Not Found Catch-All Route */}
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes>
+      </ConfirmationProvider>
+    </BrowserRouter>
+  );
 };
 
 export default App;

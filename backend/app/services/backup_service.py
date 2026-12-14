@@ -293,6 +293,8 @@ async def migrate_tenant_database(
                 "morning_slots": d.morning_slots,
                 "evening_slots": d.evening_slots,
                 "slot_duration_minutes": d.slot_duration_minutes,
+                "consultation_fee": d.consultation_fee,
+                "show_fee_to_patient": d.show_fee_to_patient,
                 "is_active": d.is_active,
                 "created_at": _ensure_utc_dt(d.created_at),
                 "updated_at": _ensure_utc_dt(d.updated_at),
@@ -477,7 +479,7 @@ async def compare_tenant_databases(
     )
     d_sum, d_samp = _compare_table_rows(
         "Doctor", src_doctors, dst_doctors,
-        ["name", "specialty", "available_days", "leave_dates", "morning_slots", "evening_slots", "slot_duration_minutes", "is_active"],
+        ["name", "specialty", "available_days", "leave_dates", "morning_slots", "evening_slots", "slot_duration_minutes", "consultation_fee", "show_fee_to_patient", "is_active"],
         lambda r: r.name,
     )
     p_sum, p_samp = _compare_table_rows(

@@ -56,6 +56,7 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
   const [clinicAddress, setClinicAddress] = useState('');
   const [timezone, setTimezone] = useState('Asia/Kolkata');
   const [consultationHours, setConsultationHours] = useState('');
+  const [showDoctorFee, setShowDoctorFee] = useState(false);
   const [isSavingClinic, setIsSavingClinic] = useState(false);
   const [clinicErrors, setClinicErrors] = useState<Record<string, string>>({});
 
@@ -84,6 +85,7 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
           setClinicAddress(c.address || '');
           setTimezone(c.timezone || 'Asia/Kolkata');
           setConsultationHours(c.consultation_hours || '');
+          setShowDoctorFee(Boolean(c.bot_config?.show_doctor_fee));
         }
       })
       .catch((err) => {
@@ -128,6 +130,10 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
         address: clinicAddress.trim(),
         timezone: timezone.trim() || 'Asia/Kolkata',
         consultation_hours: consultationHours.trim() || undefined,
+        bot_config: {
+          ...(clinicData.bot_config || {}),
+          show_doctor_fee: showDoctorFee,
+        },
       });
       setClinicData(updated);
       showToast('Clinic profile updated successfully.', 'success');
@@ -318,6 +324,25 @@ export const SettingsPage: React.FC<SettingsProps> = (props) => {
                 placeholder="Enter consultation hours"
                 className="ui-input"
               />
+            </div>
+
+            <div className="md:col-span-2 pt-2 border-t border-slate-100">
+              <label className="flex items-start gap-2.5 cursor-pointer select-none p-3 rounded-xl bg-slate-50 border border-slate-200 hover:bg-slate-100/70 transition">
+                <input
+                  type="checkbox"
+                  checked={showDoctorFee}
+                  onChange={(e) => setShowDoctorFee(e.target.checked)}
+                  className="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500"
+                />
+                <div>
+                  <span className="text-xs font-bold text-slate-800 block">
+                    Show Doctor Consultation Fee
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    When enabled, the Consultation Fee field is shown when creating or updating doctors and displayed on doctor listings &amp; booking links.
+                  </span>
+                </div>
+              </label>
             </div>
           </div>
 

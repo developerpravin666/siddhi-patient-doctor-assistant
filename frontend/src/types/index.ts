@@ -173,6 +173,8 @@ export interface Doctor {
   morning_slots?: string | null;
   evening_slots?: string | null;
   slot_duration_minutes: number;
+  consultation_fee?: number | null;
+  show_fee_to_patient?: boolean;
   is_active: boolean;
 }
 
@@ -194,6 +196,7 @@ export interface Clinic {
     welcome_message?: string;
     reminder_lead_time_minutes?: number;
     enable_ai_bot?: boolean;
+    show_doctor_fee?: boolean;
   } | null;
 }
 
