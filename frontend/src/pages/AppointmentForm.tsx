@@ -12,7 +12,8 @@ import {
   Save,
   FileText,
   Lock,
-  X
+  X,
+  Link2
 } from 'lucide-react';
 import { z } from 'zod';
 import { 
@@ -25,6 +26,7 @@ import {
 } from '../api/client';
 import { Doctor, Patient } from '../types';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { SendBookingLinkModal } from '../components/SendBookingLinkModal';
 import { clearOrValidateField } from '../utils/validation';
 
 const appointmentSchema = z.object({
@@ -104,6 +106,7 @@ export const AppointmentForm: React.FC = () => {
   const todayStr = getLocalDateStr(0);
 
   // Form states
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
   const [formData, setFormData] = useState<AppointmentFormData>({
     patient_name: '',
     mobile_number: '',
@@ -305,7 +308,16 @@ export const AppointmentForm: React.FC = () => {
 
       navigate('/appointments');
     } catch (err: any) {
-      setErrorMessage(err.response?.data?.detail || 'Failed to save appointment. Please check inputs.');
+      const detail = err.response?.data?.detail;
+      if (detail && typeof detail === 'object') {
+        const bk = detail.existing_booking;
+        const extra = bk
+          ? ` (Booking ${String(bk.id).slice(0, 8).toUpperCase()}: ${bk.patient_name} with ${bk.doctor_name} on ${bk.appointment_date} at ${bk.time_slot} [${bk.status}])`
+          : '';
+        setErrorMessage(`${detail.message || 'Patient already has an appointment for this day.'}${extra}`);
+      } else {
+        setErrorMessage(detail || 'Failed to save appointment. Please check inputs.');
+      }
     } finally {
       setSaving(false);
     }
@@ -380,13 +392,23 @@ export const AppointmentForm: React.FC = () => {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => navigate('/appointments')}
-          className="ui-btn-secondary"
-        >
-          Cancel
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setLinkModalOpen(true)}
+            className="ui-btn-secondary border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>Generate Link</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/appointments')}
+            className="ui-btn-secondary"
+          >
+            Cancel
+          </button>
+        </div>
       </div>
 
       {/* Error Alert */}
@@ -859,6 +881,16 @@ export const AppointmentForm: React.FC = () => {
           </button>
         </div>
       </form>
+
+      <SendBookingLinkModal
+        isOpen={linkModalOpen}
+        onClose={() => setLinkModalOpen(false)}
+        doctors={doctors}
+        initialDoctorId={formData.doctor_id}
+        initialDate={formData.appointment_date}
+        initialPhone={formData.mobile_number}
+        initialPatientName={formData.patient_name}
+      />
     </div>
   );
 };

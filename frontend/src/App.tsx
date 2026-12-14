@@ -12,6 +12,7 @@ import { PricingPage } from './pages/PricingPage';
 import { AboutPage } from './pages/AboutPage';
 import { ContactPage } from './pages/ContactPage';
 import { EnquiriesPage } from './pages/EnquiriesPage';
+import { PublicBookingPage } from './pages/PublicBookingPage';
 import { AICalculator } from './pages/AICalculator';
 import { Dashboard } from './pages/Dashboard';
 import { Appointments } from './pages/Appointments';
@@ -68,6 +69,7 @@ export const App: React.FC = () => {
         <Route path="/pricing" element={<PricingPage />} />
         <Route path="/about" element={<AboutPage />} />
         <Route path="/contact" element={<ContactPage />} />
+        <Route path="/book/:tenantSchema" element={<PublicBookingPage />} />
         <Route path="/login" element={<LoginView />} />
         <Route path="/signup" element={<ClinicSignupPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />

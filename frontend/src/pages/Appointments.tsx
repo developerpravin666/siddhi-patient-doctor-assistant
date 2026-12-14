@@ -13,13 +13,15 @@ import {
   AlertCircle,
   CalendarDays,
   Pause,
-  Download
+  Download,
+  Link2
 } from 'lucide-react';
 import { useOutletContext, useNavigate } from 'react-router-dom';
 import { Appointment, Doctor, UserRole, AdminUser, AppContextType } from '../types';
 import { getAppointments, getDoctors, updateAppointmentStatus } from '../api/client';
 import { DataTable, ColumnDef } from '../components/DataTable';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { SendBookingLinkModal } from '../components/SendBookingLinkModal';
 import { useConfirm } from '../context/ConfirmationContext';
 import { exportToCsv } from '../utils/csvExport';
 
@@ -72,6 +74,7 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
 
   // Mode: server (default) or client
   const [gridMode] = useState<'server' | 'client'>(props.defaultMode || 'server');
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
 
   // Date range filter: DEFAULT TO TODAY'S APPOINTMENTS
   const todayStr = useMemo(() => getTodayStr(), []);
@@ -726,15 +729,24 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
 
             {/* Book Appointment Button */}
             {canCreate && (
-              <button
-                onClick={() => {
-                  setIsActionInProgress(true);
-                  navigate('/appointments/new');
-                }}
-                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm transition shadow-sm flex items-center gap-2"
-              >
-                <Plus className="w-4 h-4" /> Book Patient Appointment
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setLinkModalOpen(true)}
+                  className="px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-sm transition flex items-center gap-2"
+                >
+                  <Link2 className="w-4 h-4" /> Generate Patient Link
+                </button>
+                <button
+                  onClick={() => {
+                    setIsActionInProgress(true);
+                    navigate('/appointments/new');
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm transition shadow-sm flex items-center gap-2"
+                >
+                  <Plus className="w-4 h-4" /> Book Patient Appointment
+                </button>
+              </>
             )}
           </div>
         }
@@ -746,6 +758,14 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
         defaultPageSize={10}
         initialSortKey="appointment_date"
         initialSortDir="desc"
+      />
+
+      <SendBookingLinkModal
+        isOpen={linkModalOpen}
+        onClose={() => setLinkModalOpen(false)}
+        doctors={doctors}
+        initialDoctorId={doctorFilter !== 'ALL' ? doctorFilter : ''}
+        initialDate={fromDate || todayStr}
       />
     </div>
   );

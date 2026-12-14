@@ -791,4 +791,141 @@ export const updateEnquiryStatusApi = async (id: string, status: string): Promis
   return res.data;
 };
 
+export interface PublicSlotItem {
+  time_slot: string;
+  period: 'MORNING' | 'EVENING';
+  is_booked: boolean;
+  is_past: boolean;
+  is_available: boolean;
+  status: 'AVAILABLE' | 'BOOKED' | 'UNAVAILABLE';
+}
+
+export const generatePatientBookingLink = async (data: {
+  doctor_id?: string;
+  appointment_date?: string;
+  mobile_number?: string;
+  patient_name?: string;
+  send_whatsapp?: boolean;
+  frontend_origin?: string;
+}): Promise<{
+  booking_url: string;
+  whatsapp_share_url: string;
+  whatsapp_sent: boolean;
+  whatsapp_error?: string | null;
+  clinic_name: string;
+  tenant_schema: string;
+}> => {
+  const res = await api.post('/api/v1/appointments/booking-link', {
+    ...data,
+    frontend_origin: data.frontend_origin || window.location.origin,
+  });
+  return res.data;
+};
+
+export const getPublicBookingInfo = async (tenantSchema: string): Promise<{
+  tenant_schema: string;
+  clinic: {
+    id: string;
+    name: string;
+    address: string;
+    phone: string;
+    timezone: string;
+    consultation_hours: string;
+  };
+  doctors: Array<{
+    id: string;
+    name: string;
+    specialty: string;
+    available_days: string;
+    leave_dates?: string | null;
+    morning_slots?: string | null;
+    evening_slots?: string | null;
+    slot_duration_minutes?: number;
+  }>;
+}> => {
+  const res = await api.get(`/api/v1/public/booking/${tenantSchema}/info`);
+  return res.data;
+};
+
+export interface ExistingBookingSummary {
+  id: string;
+  patient_name: string;
+  mobile_number: string;
+  doctor_name: string;
+  clinic_name: string;
+  appointment_date: string;
+  time_slot: string;
+  status: string;
+}
+
+export const lookupPublicPatient = async (
+  tenantSchema: string,
+  mobileNumber: string,
+  date?: string
+): Promise<{
+  found: boolean;
+  patient: {
+    id: string;
+    full_name: string;
+    mobile_number: string;
+    email: string;
+    gender: string;
+    age?: number | null;
+    address: string;
+  } | null;
+  existing_appointments?: ExistingBookingSummary[];
+}> => {
+  const res = await api.get(`/api/v1/public/booking/${tenantSchema}/patient-lookup`, {
+    params: { mobile_number: mobileNumber, date: date || undefined },
+  });
+  return res.data;
+};
+
+export const getPublicBookingSlots = async (
+  tenantSchema: string,
+  doctorId: string,
+  date: string
+): Promise<{
+  date: string;
+  doctor_id: string;
+  doctor_name: string;
+  is_working: boolean;
+  message?: string | null;
+  slots: PublicSlotItem[];
+}> => {
+  const res = await api.get(`/api/v1/public/booking/${tenantSchema}/slots`, {
+    params: { doctor_id: doctorId, date },
+  });
+  return res.data;
+};
+
+export const createPublicBooking = async (
+  tenantSchema: string,
+  data: {
+    doctor_id: string;
+    appointment_date: string;
+    time_slot: string;
+    patient_name: string;
+    mobile_number: string;
+    email?: string;
+    gender?: string;
+    age?: number;
+    address?: string;
+    notes?: string;
+  }
+): Promise<{
+  id: string;
+  status: string;
+  patient_name: string;
+  mobile_number: string;
+  doctor_name: string;
+  clinic_name: string;
+  clinic_address: string;
+  appointment_date: string;
+  time_slot: string;
+}> => {
+  const res = await api.post(`/api/v1/public/booking/${tenantSchema}/book`, data);
+  return res.data;
+};
+
 export default api;

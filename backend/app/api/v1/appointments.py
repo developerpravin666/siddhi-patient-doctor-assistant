@@ -242,6 +242,46 @@ async def create_manual_appointment(
     tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
     safe_schema = sanitize_schema_name(tenant_schema)
 
+    clean_phone = (payload.mobile_number or "").strip()
+    norm_phone = "".join(ch for ch in clean_phone if ch.isdigit())[-10:]
+    if norm_phone:
+        async with open_session_for_schema(safe_schema) as t_sess:
+            same_day_appt = (
+                await t_sess.execute(
+                    select(Appointment).where(
+                        and_(
+                            Appointment.appointment_date == payload.appointment_date,
+                            Appointment.status.in_(["CONFIRMED", "RESCHEDULED"]),
+                            or_(
+                                Appointment.mobile_number == clean_phone,
+                                Appointment.mobile_number == norm_phone,
+                                Appointment.mobile_number.ilike(f"%{norm_phone}"),
+                            ),
+                        )
+                    ).limit(1)
+                )
+            ).scalar_one_or_none()
+            if same_day_appt:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "message": (
+                            f"This patient already has an appointment booked on {payload.appointment_date} "
+                            f"at {same_day_appt.time_slot} with {same_day_appt.doctor_name}."
+                        ),
+                        "existing_booking": {
+                            "id": same_day_appt.id,
+                            "patient_name": same_day_appt.patient_name,
+                            "mobile_number": same_day_appt.mobile_number,
+                            "doctor_name": same_day_appt.doctor_name,
+                            "clinic_name": same_day_appt.clinic_name,
+                            "appointment_date": same_day_appt.appointment_date,
+                            "time_slot": same_day_appt.time_slot,
+                            "status": same_day_appt.status,
+                        },
+                    },
+                )
+
     res = await db.create_appointment({
         "patient_name": payload.patient_name,
         "mobile_number": payload.mobile_number,
