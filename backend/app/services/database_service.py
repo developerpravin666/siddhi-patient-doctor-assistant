@@ -593,37 +593,53 @@ class DatabaseService:
 
     @staticmethod
     async def get_stats(tenant_schema: str = "clinic_default") -> Dict[str, Any]:
+        zero_stats = {
+            "total_appointments": 0,
+            "today_appointments": 0,
+            "confirmed_appointments": 0,
+            "cancelled_appointments": 0,
+            "total_patients": 0,
+            "total_doctors": 0,
+            "pending_reminders": 0,
+        }
         safe_schema = await DatabaseService.resolve_schema(tenant_schema)
-        async with open_session_for_schema(safe_schema) as session:
-            today_str = datetime.now().strftime("%Y-%m-%d")
+        if not safe_schema or safe_schema == "public":
+            return zero_stats
 
-            total_appts = await session.scalar(select(func.count(Appointment.id)))
-            today_appts = await session.scalar(
-                select(func.count(Appointment.id)).where(Appointment.appointment_date == today_str)
-            )
-            confirmed_appts = await session.scalar(
-                select(func.count(Appointment.id)).where(Appointment.status == "CONFIRMED")
-            )
-            cancelled_appts = await session.scalar(
-                select(func.count(Appointment.id)).where(Appointment.status == "CANCELLED")
-            )
-            total_patients = await session.scalar(select(func.count(Patient.id)))
-            total_doctors = await session.scalar(select(func.count(Doctor.id)))
-            pending_reminders = await session.scalar(
-                select(func.count(Appointment.id)).where(
-                    and_(Appointment.status == "CONFIRMED", Appointment.reminder_sent == False)
+        try:
+            async with open_session_for_schema(safe_schema) as session:
+                today_str = datetime.now().strftime("%Y-%m-%d")
+
+                total_appts = await session.scalar(select(func.count(Appointment.id)))
+                today_appts = await session.scalar(
+                    select(func.count(Appointment.id)).where(Appointment.appointment_date == today_str)
                 )
-            )
+                confirmed_appts = await session.scalar(
+                    select(func.count(Appointment.id)).where(Appointment.status == "CONFIRMED")
+                )
+                cancelled_appts = await session.scalar(
+                    select(func.count(Appointment.id)).where(Appointment.status == "CANCELLED")
+                )
+                total_patients = await session.scalar(select(func.count(Patient.id)))
+                total_doctors = await session.scalar(select(func.count(Doctor.id)))
+                pending_reminders = await session.scalar(
+                    select(func.count(Appointment.id)).where(
+                        and_(Appointment.status == "CONFIRMED", Appointment.reminder_sent == False)
+                    )
+                )
 
-            return {
-                "total_appointments": total_appts or 0,
-                "today_appointments": today_appts or 0,
-                "confirmed_appointments": confirmed_appts or 0,
-                "cancelled_appointments": cancelled_appts or 0,
-                "total_patients": total_patients or 0,
-                "total_doctors": total_doctors or 0,
-                "pending_reminders": pending_reminders or 0
-            }
+                return {
+                    "total_appointments": total_appts or 0,
+                    "today_appointments": today_appts or 0,
+                    "confirmed_appointments": confirmed_appts or 0,
+                    "cancelled_appointments": cancelled_appts or 0,
+                    "total_patients": total_patients or 0,
+                    "total_doctors": total_doctors or 0,
+                    "pending_reminders": pending_reminders or 0,
+                }
+        except Exception as e:
+            logger.debug(f"get_stats skipped for unprovisioned schema '{safe_schema}': {e}")
+            return zero_stats
 
 
 db = DatabaseService()
