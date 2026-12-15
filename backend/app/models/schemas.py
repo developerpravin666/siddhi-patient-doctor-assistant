@@ -475,6 +475,8 @@ class PatientCreate(BaseModel):
     email: Optional[str] = None
     gender: Optional[str] = None
     age: Optional[int] = None
+    height_cm: Optional[float] = Field(None, ge=0, le=300)
+    weight_kg: Optional[float] = Field(None, ge=0, le=500)
     address: Optional[str] = None
     status: str = "ACTIVE"
     is_active: bool = True
@@ -486,6 +488,8 @@ class PatientUpdate(BaseModel):
     email: Optional[str] = None
     gender: Optional[str] = None
     age: Optional[int] = None
+    height_cm: Optional[float] = Field(None, ge=0, le=300)
+    weight_kg: Optional[float] = Field(None, ge=0, le=500)
     address: Optional[str] = None
     status: Optional[str] = None
     is_active: Optional[bool] = None
@@ -503,9 +507,87 @@ class PatientOut(BaseModel):
     email: Optional[str] = None
     gender: Optional[str] = None
     age: Optional[int] = None
+    height_cm: Optional[float] = None
+    weight_kg: Optional[float] = None
     address: Optional[str] = None
     status: str = "ACTIVE"
     is_active: bool = True
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class MedicineItem(BaseModel):
+    medicine_name: str = Field(..., min_length=1, max_length=150)
+    dosage: Optional[str] = None
+    frequency: str = Field(..., min_length=1, max_length=80)
+    timing: Optional[str] = None
+    duration_days: Optional[str] = None
+    instructions: Optional[str] = None
+
+
+class PatientVisitCreate(BaseModel):
+    appointment_id: Optional[str] = None
+    doctor_id: Optional[str] = None
+    doctor_name: Optional[str] = None
+    visit_date: str
+    chief_complaint: Optional[str] = None
+    diagnosis: Optional[str] = None
+    bp: Optional[str] = None
+    spo2: Optional[int] = Field(None, ge=0, le=100)
+    pulse_rate: Optional[int] = Field(None, ge=0, le=300)
+    temperature: Optional[float] = Field(None, ge=80, le=115)
+    respiratory_rate: Optional[int] = Field(None, ge=0, le=100)
+    blood_sugar: Optional[str] = None
+    height_cm: Optional[float] = Field(None, ge=0, le=300)
+    weight_kg: Optional[float] = Field(None, ge=0, le=500)
+    medicines: Optional[List[MedicineItem]] = None
+    clinical_notes: Optional[str] = None
+    follow_up_date: Optional[str] = None
+
+
+class PatientVisitUpdate(BaseModel):
+    doctor_id: Optional[str] = None
+    doctor_name: Optional[str] = None
+    visit_date: Optional[str] = None
+    chief_complaint: Optional[str] = None
+    diagnosis: Optional[str] = None
+    bp: Optional[str] = None
+    spo2: Optional[int] = Field(None, ge=0, le=100)
+    pulse_rate: Optional[int] = Field(None, ge=0, le=300)
+    temperature: Optional[float] = Field(None, ge=80, le=115)
+    respiratory_rate: Optional[int] = Field(None, ge=0, le=100)
+    blood_sugar: Optional[str] = None
+    height_cm: Optional[float] = Field(None, ge=0, le=300)
+    weight_kg: Optional[float] = Field(None, ge=0, le=500)
+    medicines: Optional[List[MedicineItem]] = None
+    clinical_notes: Optional[str] = None
+    follow_up_date: Optional[str] = None
+
+
+class PatientVisitOut(BaseModel):
+    id: str
+    tenant_id: Optional[str] = None
+    patient_id: str
+    appointment_id: Optional[str] = None
+    doctor_id: Optional[str] = None
+    doctor_name: Optional[str] = None
+    visit_date: str
+    chief_complaint: Optional[str] = None
+    diagnosis: Optional[str] = None
+    bp: Optional[str] = None
+    spo2: Optional[int] = None
+    pulse_rate: Optional[int] = None
+    temperature: Optional[float] = None
+    respiratory_rate: Optional[int] = None
+    blood_sugar: Optional[str] = None
+    height_cm: Optional[float] = None
+    weight_kg: Optional[float] = None
+    medicines: Optional[List[MedicineItem]] = None
+    clinical_notes: Optional[str] = None
+    follow_up_date: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

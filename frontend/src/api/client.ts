@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { Appointment, Doctor, Clinic, Patient, DashboardStats, AdminUser, Tenant, TenantBackupItem, ClinicSubscription, SubscriptionPlanConfig, BillingSummary, SubscriptionInvoice, AuditLog, Enquiry, WhatsAppConfig, Specialization, WebhookEvent } from '../types';
+import { Appointment, Doctor, Clinic, Patient, PatientVisit, MedicineItem, DashboardStats, AdminUser, Tenant, TenantBackupItem, ClinicSubscription, SubscriptionPlanConfig, BillingSummary, SubscriptionInvoice, AuditLog, Enquiry, WhatsAppConfig, Specialization, WebhookEvent } from '../types';
 import { API_BASE_URL, getApiBaseUrl } from '../config';
 
 export { API_BASE_URL, getApiBaseUrl };
@@ -556,6 +556,50 @@ export const togglePatientStatus = async (id: string, is_active: boolean): Promi
 
 export const deletePatient = async (id: string): Promise<void> => {
   await api.delete(`/api/v1/admin/patients/${id}`);
+};
+
+export const getPatientVisits = async (patientId: string): Promise<PatientVisit[]> => {
+  const res = await api.get(`/api/v1/admin/patients/${patientId}/visits`);
+  return res.data;
+};
+
+export const createPatientVisit = async (
+  patientId: string,
+  data: {
+    appointment_id?: string;
+    doctor_id?: string;
+    doctor_name?: string;
+    visit_date: string;
+    chief_complaint?: string;
+    diagnosis?: string;
+    bp?: string;
+    spo2?: number;
+    pulse_rate?: number;
+    temperature?: number;
+    respiratory_rate?: number;
+    blood_sugar?: string;
+    height_cm?: number;
+    weight_kg?: number;
+    medicines?: MedicineItem[];
+    clinical_notes?: string;
+    follow_up_date?: string;
+  }
+): Promise<PatientVisit> => {
+  const res = await api.post(`/api/v1/admin/patients/${patientId}/visits`, data);
+  return res.data;
+};
+
+export const updatePatientVisit = async (
+  patientId: string,
+  visitId: string,
+  data: Partial<PatientVisit>
+): Promise<PatientVisit> => {
+  const res = await api.put(`/api/v1/admin/patients/${patientId}/visits/${visitId}`, data);
+  return res.data;
+};
+
+export const deletePatientVisit = async (patientId: string, visitId: string): Promise<void> => {
+  await api.delete(`/api/v1/admin/patients/${patientId}/visits/${visitId}`);
 };
 
 // -----------------------------------------------------------------------------

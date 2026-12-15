@@ -11,6 +11,7 @@ import {
   RefreshCw,
   AlertCircle,
   History,
+  HeartPulse,
   Download,
   X
 } from 'lucide-react';
@@ -317,6 +318,13 @@ export const Patients: React.FC<PatientsProps> = (props) => {
             </button>
           )}
 
+          <button
+            onClick={() => navigate(`/patients/${patient.id}/history`)}
+            title="Clinical History, Vitals & Medicines"
+            className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-transparent hover:border-rose-200 transition"
+          >
+            <HeartPulse className="w-3.5 h-3.5" />
+          </button>
           {canManage && (
             <button
               onClick={() => navigate(`/patients/${patient.id}/edit`)}

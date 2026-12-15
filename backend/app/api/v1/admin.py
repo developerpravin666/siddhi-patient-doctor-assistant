@@ -19,11 +19,12 @@ from app.core.database import (
     is_postgres,
 )
 from app.core.security import get_password_hash
-from app.models.domain import Tenant, Clinic, Doctor, Patient, Appointment, AdminUser, Specialization, WebhookEvent, SubscriptionInvoice, AuditLog, SubscriptionPlanConfig, Enquiry, get_default_permissions
+from app.models.domain import Tenant, Clinic, Doctor, Patient, PatientVisit, Appointment, AdminUser, Specialization, WebhookEvent, SubscriptionInvoice, AuditLog, SubscriptionPlanConfig, Enquiry, get_default_permissions
 from app.models.schemas import (
     DoctorOut, DoctorCreate, DoctorUpdate, DoctorStatusUpdate,
     ClinicOut, ClinicCreate, ClinicUpdate,
     PatientOut, PatientCreate, PatientUpdate, PatientStatusUpdate,
+    PatientVisitOut, PatientVisitCreate, PatientVisitUpdate,
     TenantOut, TenantCreate, TenantUpdate,
     SubscriptionOut, SubscriptionUpdate, SubscriptionRenewRequest,
     SubscriptionInvoiceOut, BillingUpgradeRequest, BillingSummaryOut, AuditLogOut,
@@ -2100,6 +2101,8 @@ async def create_patient(
             email=payload.email.strip() if payload.email else None,
             gender=payload.gender,
             age=payload.age,
+            height_cm=payload.height_cm,
+            weight_kg=payload.weight_kg,
             address=payload.address.strip() if payload.address else None,
             status=payload.status,
             is_active=payload.is_active
@@ -2137,6 +2140,10 @@ async def update_patient(
             patient.gender = payload.gender
         if payload.age is not None:
             patient.age = payload.age
+        if payload.height_cm is not None:
+            patient.height_cm = payload.height_cm
+        if payload.weight_kg is not None:
+            patient.weight_kg = payload.weight_kg
         if payload.address is not None:
             patient.address = payload.address.strip() if payload.address else None
         if payload.status is not None:
@@ -2172,6 +2179,161 @@ async def toggle_patient_status(
         await t_sess.refresh(patient)
         await t_sess.commit()
         return patient
+
+
+@router.get("/patients/{patient_id}/visits", response_model=List[PatientVisitOut])
+async def list_patient_visits(
+    patient_id: str,
+    current_user: AdminUser = Depends(require_permission("patients", "view")),
+    db_session: AsyncSession = Depends(get_db),
+):
+    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        patient = (await t_sess.execute(select(Patient).where(Patient.id == patient_id))).scalar_one_or_none()
+        if not patient:
+            raise HTTPException(status_code=404, detail="Patient not found")
+        rows = (
+            await t_sess.execute(
+                select(PatientVisit)
+                .where(PatientVisit.patient_id == patient_id)
+                .order_by(desc(PatientVisit.visit_date), desc(PatientVisit.created_at))
+            )
+        ).scalars().all()
+        return rows
+
+
+@router.post("/patients/{patient_id}/visits", response_model=PatientVisitOut, status_code=status.HTTP_201_CREATED)
+async def create_patient_visit(
+    patient_id: str,
+    payload: PatientVisitCreate,
+    current_user: AdminUser = Depends(require_permission("patients", "edit")),
+    db_session: AsyncSession = Depends(get_db),
+):
+    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        patient = (await t_sess.execute(select(Patient).where(Patient.id == patient_id))).scalar_one_or_none()
+        if not patient:
+            raise HTTPException(status_code=404, detail="Patient not found")
+
+        doc_name = payload.doctor_name
+        if payload.doctor_id and not doc_name:
+            doc = (await t_sess.execute(select(Doctor).where(Doctor.id == payload.doctor_id))).scalar_one_or_none()
+            if doc:
+                doc_name = doc.name
+
+        if payload.height_cm is not None:
+            patient.height_cm = payload.height_cm
+        if payload.weight_kg is not None:
+            patient.weight_kg = payload.weight_kg
+
+        visit = PatientVisit(
+            tenant_id=current_user.tenant_id or patient.tenant_id,
+            patient_id=patient_id,
+            appointment_id=payload.appointment_id,
+            doctor_id=payload.doctor_id,
+            doctor_name=doc_name or current_user.full_name,
+            visit_date=payload.visit_date.strip(),
+            chief_complaint=payload.chief_complaint.strip() if payload.chief_complaint else None,
+            diagnosis=payload.diagnosis.strip() if payload.diagnosis else None,
+            bp=payload.bp.strip() if payload.bp else None,
+            spo2=payload.spo2,
+            pulse_rate=payload.pulse_rate,
+            temperature=payload.temperature,
+            respiratory_rate=payload.respiratory_rate,
+            blood_sugar=payload.blood_sugar.strip() if payload.blood_sugar else None,
+            height_cm=payload.height_cm,
+            weight_kg=payload.weight_kg,
+            medicines=[m.model_dump() for m in payload.medicines] if payload.medicines else None,
+            clinical_notes=payload.clinical_notes.strip() if payload.clinical_notes else None,
+            follow_up_date=payload.follow_up_date.strip() if payload.follow_up_date else None,
+        )
+        t_sess.add(visit)
+        await t_sess.flush()
+        await t_sess.refresh(visit)
+        await t_sess.commit()
+        return visit
+
+
+@router.put("/patients/{patient_id}/visits/{visit_id}", response_model=PatientVisitOut)
+async def update_patient_visit(
+    patient_id: str,
+    visit_id: str,
+    payload: PatientVisitUpdate,
+    current_user: AdminUser = Depends(require_permission("patients", "edit")),
+    db_session: AsyncSession = Depends(get_db),
+):
+    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        visit = (
+            await t_sess.execute(
+                select(PatientVisit).where(and_(PatientVisit.id == visit_id, PatientVisit.patient_id == patient_id))
+            )
+        ).scalar_one_or_none()
+        if not visit:
+            raise HTTPException(status_code=404, detail="Visit record not found")
+
+        if payload.doctor_id is not None:
+            visit.doctor_id = payload.doctor_id
+            if not payload.doctor_name:
+                doc = (await t_sess.execute(select(Doctor).where(Doctor.id == payload.doctor_id))).scalar_one_or_none()
+                if doc:
+                    visit.doctor_name = doc.name
+        if payload.doctor_name is not None:
+            visit.doctor_name = payload.doctor_name
+        if payload.visit_date is not None:
+            visit.visit_date = payload.visit_date.strip()
+        if payload.chief_complaint is not None:
+            visit.chief_complaint = payload.chief_complaint.strip() or None
+        if payload.diagnosis is not None:
+            visit.diagnosis = payload.diagnosis.strip() or None
+        if payload.bp is not None:
+            visit.bp = payload.bp.strip() or None
+        if payload.spo2 is not None:
+            visit.spo2 = payload.spo2
+        if payload.pulse_rate is not None:
+            visit.pulse_rate = payload.pulse_rate
+        if payload.temperature is not None:
+            visit.temperature = payload.temperature
+        if payload.respiratory_rate is not None:
+            visit.respiratory_rate = payload.respiratory_rate
+        if payload.blood_sugar is not None:
+            visit.blood_sugar = payload.blood_sugar.strip() or None
+        if payload.height_cm is not None:
+            visit.height_cm = payload.height_cm
+        if payload.weight_kg is not None:
+            visit.weight_kg = payload.weight_kg
+        if payload.medicines is not None:
+            visit.medicines = [m.model_dump() for m in payload.medicines]
+        if payload.clinical_notes is not None:
+            visit.clinical_notes = payload.clinical_notes.strip() or None
+        if payload.follow_up_date is not None:
+            visit.follow_up_date = payload.follow_up_date.strip() or None
+
+        await t_sess.flush()
+        await t_sess.refresh(visit)
+        await t_sess.commit()
+        return visit
+
+
+@router.delete("/patients/{patient_id}/visits/{visit_id}", status_code=status.HTTP_200_OK)
+async def delete_patient_visit(
+    patient_id: str,
+    visit_id: str,
+    current_user: AdminUser = Depends(require_permission("patients", "delete")),
+    db_session: AsyncSession = Depends(get_db),
+):
+    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        visit = (
+            await t_sess.execute(
+                select(PatientVisit).where(and_(PatientVisit.id == visit_id, PatientVisit.patient_id == patient_id))
+            )
+        ).scalar_one_or_none()
+        if not visit:
+            raise HTTPException(status_code=404, detail="Visit record not found")
+        await t_sess.delete(visit)
+        await t_sess.commit()
+        return {"message": "Visit record deleted successfully"}
 
 
 @router.delete("/patients/{patient_id}", status_code=status.HTTP_200_OK)

@@ -309,6 +309,8 @@ async def migrate_tenant_database(
                 "email": p.email,
                 "gender": p.gender,
                 "age": p.age,
+                "height_cm": p.height_cm,
+                "weight_kg": p.weight_kg,
                 "address": p.address,
                 "status": p.status,
                 "is_active": p.is_active,
@@ -484,7 +486,7 @@ async def compare_tenant_databases(
     )
     p_sum, p_samp = _compare_table_rows(
         "Patient", src_patients, dst_patients,
-        ["full_name", "mobile_number", "email", "gender", "age", "address", "status", "is_active"],
+        ["full_name", "mobile_number", "email", "gender", "age", "height_cm", "weight_kg", "address", "status", "is_active"],
         lambda r: f"{r.full_name} ({r.mobile_number})",
     )
     a_sum, a_samp = _compare_table_rows(

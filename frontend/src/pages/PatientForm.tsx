@@ -8,7 +8,8 @@ import {
   Mail,
   MapPin,
   AlertCircle,
-  Save
+  Save,
+  HeartPulse
 } from 'lucide-react';
 import { z } from 'zod';
 import { getPatient, createPatient, updatePatient } from '../api/client';
@@ -25,6 +26,8 @@ const patientSchema = z.object({
   email: z.string().trim().email('Please enter a valid email address').optional().or(z.literal('')),
   gender: z.enum(['MALE', 'FEMALE', 'OTHER', '']).optional(),
   age: z.number().int().min(1, 'Age must be between 1 and 120').max(120, 'Age must be between 1 and 120').optional().nullable(),
+  height_cm: z.number().min(0, 'Height must be positive').max(300, 'Height cannot exceed 300 cm').refine((v) => Math.round(v * 100) === v * 100, 'Max 2 decimal places allowed').optional().nullable(),
+  weight_kg: z.number().min(0, 'Weight must be positive').max(500, 'Weight cannot exceed 500 kg').refine((v) => Math.round(v * 100) === v * 100, 'Max 2 decimal places allowed').optional().nullable(),
   address: z.string().trim().max(255, 'Address cannot exceed 255 characters').optional().or(z.literal('')),
   status: z.enum(['ACTIVE', 'INACTIVE']).default('ACTIVE'),
 });
@@ -45,6 +48,8 @@ export const PatientForm: React.FC = () => {
     email: string;
     gender: 'MALE' | 'FEMALE' | 'OTHER' | '';
     age: string;
+    height_cm: string;
+    weight_kg: string;
     address: string;
     status: 'ACTIVE' | 'INACTIVE';
   }>({
@@ -53,6 +58,8 @@ export const PatientForm: React.FC = () => {
     email: '',
     gender: '',
     age: '',
+    height_cm: '',
+    weight_kg: '',
     address: '',
     status: 'ACTIVE',
   });
@@ -69,6 +76,8 @@ export const PatientForm: React.FC = () => {
             email: pt.email || '',
             gender: (pt.gender as any) || '',
             age: pt.age ? pt.age.toString() : '',
+            height_cm: pt.height_cm !== null && pt.height_cm !== undefined ? String(pt.height_cm) : '',
+            weight_kg: pt.weight_kg !== null && pt.weight_kg !== undefined ? String(pt.weight_kg) : '',
             address: pt.address || '',
             status: pt.status || 'ACTIVE',
           });
@@ -88,10 +97,14 @@ export const PatientForm: React.FC = () => {
     setErrorMessage('');
 
     const parsedAge = formData.age ? parseInt(formData.age, 10) : undefined;
+    const parsedHeight = formData.height_cm ? parseFloat(formData.height_cm) : undefined;
+    const parsedWeight = formData.weight_kg ? parseFloat(formData.weight_kg) : undefined;
 
     const validation = patientSchema.safeParse({
       ...formData,
       age: isNaN(parsedAge as any) ? undefined : parsedAge,
+      height_cm: isNaN(parsedHeight as any) ? undefined : parsedHeight,
+      weight_kg: isNaN(parsedWeight as any) ? undefined : parsedWeight,
       gender: formData.gender || undefined,
       email: formData.email || undefined,
       address: formData.address || undefined,
@@ -116,6 +129,8 @@ export const PatientForm: React.FC = () => {
         email: formData.email.trim() || undefined,
         gender: formData.gender || undefined,
         age: parsedAge,
+        height_cm: parsedHeight,
+        weight_kg: parsedWeight,
         address: formData.address.trim() || undefined,
         status: formData.status,
         is_active: formData.status === 'ACTIVE',
@@ -171,13 +186,24 @@ export const PatientForm: React.FC = () => {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => navigate('/patients')}
-          className="ui-btn-secondary"
-        >
-          Cancel
-        </button>
+        <div className="flex items-center gap-2">
+          {isEditMode && id && (
+            <Link
+              to={`/patients/${id}/history`}
+              className="ui-btn-secondary border-rose-200 text-rose-700 hover:bg-rose-50"
+            >
+              <HeartPulse className="w-3.5 h-3.5" />
+              <span>Visit History &amp; Vitals</span>
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={() => navigate('/patients')}
+            className="ui-btn-secondary"
+          >
+            Cancel
+          </button>
+        </div>
       </div>
 
       {/* Error Alert */}
@@ -298,6 +324,50 @@ export const PatientForm: React.FC = () => {
                   <p className="text-[11px] text-rose-600 mt-1 font-medium">{formErrors.age}</p>
                 )}
               </div>
+            </div>
+
+            <div>
+              <label className="ui-label">
+                Height (cm) <span className="text-slate-400 font-normal">(Optional, numbers only)</span>
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="e.g. 170"
+                value={formData.height_cm}
+                onChange={(e) => {
+                  const cleaned = e.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
+                  const dotIdx = cleaned.indexOf('.');
+                  const val = dotIdx !== -1 ? `${cleaned.slice(0, dotIdx + 1)}${cleaned.slice(dotIdx + 1, dotIdx + 3)}` : cleaned;
+                  setFormData({ ...formData, height_cm: val });
+                }}
+                className={`ui-input font-mono ${formErrors.height_cm ? 'border-rose-400 bg-rose-50' : ''}`}
+              />
+              {formErrors.height_cm && (
+                <p className="text-[11px] text-rose-600 mt-1 font-medium">{formErrors.height_cm}</p>
+              )}
+            </div>
+
+            <div>
+              <label className="ui-label">
+                Weight (kg) <span className="text-slate-400 font-normal">(Optional, numbers only)</span>
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="e.g. 68.5"
+                value={formData.weight_kg}
+                onChange={(e) => {
+                  const cleaned = e.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
+                  const dotIdx = cleaned.indexOf('.');
+                  const val = dotIdx !== -1 ? `${cleaned.slice(0, dotIdx + 1)}${cleaned.slice(dotIdx + 1, dotIdx + 3)}` : cleaned;
+                  setFormData({ ...formData, weight_kg: val });
+                }}
+                className={`ui-input font-mono ${formErrors.weight_kg ? 'border-rose-400 bg-rose-50' : ''}`}
+              />
+              {formErrors.weight_kg && (
+                <p className="text-[11px] text-rose-600 mt-1 font-medium">{formErrors.weight_kg}</p>
+              )}
             </div>
 
             <div className="md:col-span-2">

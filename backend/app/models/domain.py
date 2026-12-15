@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, Integer, Text, JSON
+from sqlalchemy import String, Boolean, DateTime, ForeignKey, Integer, Float, Text, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
@@ -143,9 +143,42 @@ class Patient(Base):
     email: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     gender: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     age: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    height_cm: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    weight_kg: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     address: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE")  # ACTIVE, INACTIVE
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class PatientVisit(Base):
+    """
+    Clinical visit history, vitals (BP, SpO2, Pulse, Temp, Sugar, Height, Weight),
+    and prescribed medicines with frequency for a patient.
+    """
+    __tablename__ = "patient_visits"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, default=None, index=True)
+    patient_id: Mapped[str] = mapped_column(String(36), ForeignKey("patients.id", ondelete="CASCADE"), nullable=False, index=True)
+    appointment_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    doctor_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    doctor_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    visit_date: Mapped[str] = mapped_column(String(15), nullable=False, index=True)
+    chief_complaint: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    diagnosis: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    bp: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    spo2: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    pulse_rate: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    temperature: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    respiratory_rate: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    blood_sugar: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    height_cm: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    weight_kg: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    medicines: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, nullable=True)
+    clinical_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    follow_up_date: Mapped[Optional[str]] = mapped_column(String(15), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 

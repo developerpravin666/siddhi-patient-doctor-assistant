@@ -155,6 +155,8 @@ async def provision_tenant_schema(schema_name: str, eng=None) -> str:
             email VARCHAR(100),
             gender VARCHAR(20),
             age INTEGER,
+            height_cm DOUBLE PRECISION,
+            weight_kg DOUBLE PRECISION,
             address VARCHAR(255),
             status VARCHAR(20) DEFAULT 'ACTIVE',
             is_active BOOLEAN DEFAULT TRUE,
@@ -187,6 +189,32 @@ async def provision_tenant_schema(schema_name: str, eng=None) -> str:
         CREATE INDEX IF NOT EXISTS "idx_{safe_schema}_appt_date" ON "{safe_schema}".appointments (appointment_date);
         CREATE INDEX IF NOT EXISTS "idx_{safe_schema}_appt_mobile" ON "{safe_schema}".appointments (mobile_number);
         CREATE INDEX IF NOT EXISTS "idx_{safe_schema}_patient_mobile" ON "{safe_schema}".patients (mobile_number);
+
+        CREATE TABLE IF NOT EXISTS "{safe_schema}".patient_visits (
+            id VARCHAR(36) PRIMARY KEY,
+            tenant_id VARCHAR(36),
+            patient_id VARCHAR(36) NOT NULL REFERENCES "{safe_schema}".patients(id) ON DELETE CASCADE,
+            appointment_id VARCHAR(36),
+            doctor_id VARCHAR(36),
+            doctor_name VARCHAR(120),
+            visit_date VARCHAR(15) NOT NULL,
+            chief_complaint TEXT,
+            diagnosis TEXT,
+            bp VARCHAR(30),
+            spo2 INTEGER,
+            pulse_rate INTEGER,
+            temperature DOUBLE PRECISION,
+            respiratory_rate INTEGER,
+            blood_sugar VARCHAR(40),
+            height_cm DOUBLE PRECISION,
+            weight_kg DOUBLE PRECISION,
+            medicines JSON,
+            clinical_notes TEXT,
+            follow_up_date VARCHAR(15),
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS "idx_{safe_schema}_visit_patient" ON "{safe_schema}".patient_visits (patient_id);
         """
         for stmt in ddl.split(";"):
             cleaned_stmt = stmt.strip()
@@ -208,6 +236,8 @@ async def provision_tenant_schema(schema_name: str, eng=None) -> str:
             f'ALTER TABLE "{safe_schema}".patients ADD COLUMN IF NOT EXISTS email VARCHAR(100);',
             f'ALTER TABLE "{safe_schema}".patients ADD COLUMN IF NOT EXISTS gender VARCHAR(20);',
             f'ALTER TABLE "{safe_schema}".patients ADD COLUMN IF NOT EXISTS age INTEGER;',
+            f'ALTER TABLE "{safe_schema}".patients ADD COLUMN IF NOT EXISTS height_cm DOUBLE PRECISION;',
+            f'ALTER TABLE "{safe_schema}".patients ADD COLUMN IF NOT EXISTS weight_kg DOUBLE PRECISION;',
             f'ALTER TABLE "{safe_schema}".patients ADD COLUMN IF NOT EXISTS address VARCHAR(255);',
             f'ALTER TABLE "{safe_schema}".patients ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT \'ACTIVE\';',
             f'ALTER TABLE "{safe_schema}".patients ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;',
@@ -276,6 +306,14 @@ async def provision_tenant_sqlite(sqlite_path: str) -> str:
             pass
         try:
             await conn.execute(text("ALTER TABLE doctors ADD COLUMN show_fee_to_patient BOOLEAN DEFAULT 1;"))
+        except Exception:
+            pass
+        try:
+            await conn.execute(text("ALTER TABLE patients ADD COLUMN height_cm REAL;"))
+        except Exception:
+            pass
+        try:
+            await conn.execute(text("ALTER TABLE patients ADD COLUMN weight_kg REAL;"))
         except Exception:
             pass
     logger.info(f"Provisioned local SQLite database for tenant at: {abs_path}")
@@ -583,6 +621,9 @@ async def init_db():
                             f'ALTER TABLE "{s_name}".doctors ADD COLUMN IF NOT EXISTS show_fee_to_patient BOOLEAN DEFAULT TRUE;',
                             f'ALTER TABLE "{s_name}".clinics ALTER COLUMN consultation_hours TYPE TEXT;',
                             f'ALTER TABLE "{s_name}".appointments ADD COLUMN IF NOT EXISTS notes TEXT;',
+                            f'ALTER TABLE "{s_name}".patients ADD COLUMN IF NOT EXISTS height_cm DOUBLE PRECISION;',
+                            f'ALTER TABLE "{s_name}".patients ADD COLUMN IF NOT EXISTS weight_kg DOUBLE PRECISION;',
+                            f'CREATE TABLE IF NOT EXISTS "{s_name}".patient_visits (id VARCHAR(36) PRIMARY KEY, tenant_id VARCHAR(36), patient_id VARCHAR(36) NOT NULL REFERENCES "{s_name}".patients(id) ON DELETE CASCADE, appointment_id VARCHAR(36), doctor_id VARCHAR(36), doctor_name VARCHAR(120), visit_date VARCHAR(15) NOT NULL, chief_complaint TEXT, diagnosis TEXT, bp VARCHAR(30), spo2 INTEGER, pulse_rate INTEGER, temperature DOUBLE PRECISION, respiratory_rate INTEGER, blood_sugar VARCHAR(40), height_cm DOUBLE PRECISION, weight_kg DOUBLE PRECISION, medicines JSON, clinical_notes TEXT, follow_up_date VARCHAR(15), created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP);',
                         ]:
                             try:
                                 async with conn.begin_nested():

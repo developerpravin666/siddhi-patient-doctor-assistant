@@ -208,11 +208,47 @@ export interface Patient {
   email?: string | null;
   gender?: string | null;
   age?: number | null;
+  height_cm?: number | null;
+  weight_kg?: number | null;
   address?: string | null;
   status?: 'ACTIVE' | 'INACTIVE';
   is_active?: boolean;
   created_at: string;
   updated_at?: string;
+}
+
+export interface MedicineItem {
+  medicine_name: string;
+  dosage?: string;
+  frequency: string;
+  timing?: string;
+  duration_days?: string;
+  instructions?: string;
+}
+
+export interface PatientVisit {
+  id: string;
+  tenant_id?: string;
+  patient_id: string;
+  appointment_id?: string | null;
+  doctor_id?: string | null;
+  doctor_name?: string | null;
+  visit_date: string;
+  chief_complaint?: string | null;
+  diagnosis?: string | null;
+  bp?: string | null;
+  spo2?: number | null;
+  pulse_rate?: number | null;
+  temperature?: number | null;
+  respiratory_rate?: number | null;
+  blood_sugar?: string | null;
+  height_cm?: number | null;
+  weight_kg?: number | null;
+  medicines?: MedicineItem[] | null;
+  clinical_notes?: string | null;
+  follow_up_date?: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface Specialization {

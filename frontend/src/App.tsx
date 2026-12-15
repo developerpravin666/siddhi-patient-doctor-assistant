@@ -30,6 +30,7 @@ import { UserForm } from './pages/UserForm';
 import { AppointmentForm } from './pages/AppointmentForm';
 import { DoctorForm } from './pages/DoctorForm';
 import { PatientForm } from './pages/PatientForm';
+import { PatientHistoryPage } from './pages/PatientHistoryPage';
 import { SpecializationsManagement } from './pages/SpecializationsManagement';
 import { TenantForm } from './pages/TenantForm';
 import { WebhookEvents } from './pages/WebhookEvents';
@@ -289,6 +290,15 @@ export const App: React.FC = () => {
               element={
                 <ProtectedRoute requiredScreen="patients" requiredAction="edit">
                   <PatientForm />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="patients/:id/history"
+              element={
+                <ProtectedRoute requiredScreen="patients" requiredAction="view">
+                  <PatientHistoryPage />
                 </ProtectedRoute>
               }
             />
