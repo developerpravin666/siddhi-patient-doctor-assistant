@@ -304,6 +304,21 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
 
   const columns: ColumnDef<Appointment>[] = useMemo(() => [
     {
+      key: 'token_number',
+      header: 'Token',
+      sortable: true,
+      sortValue: (appt: Appointment) => appt.token_number ?? 0,
+      searchValue: (appt: Appointment) => (appt.token_number ? `#${appt.token_number} token ${appt.token_number}` : ''),
+      render: (appt: Appointment) =>
+        appt.token_number != null ? (
+          <span className="inline-flex items-center justify-center min-w-[2.25rem] px-2 py-0.5 rounded-full text-xs font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200">
+            #{appt.token_number}
+          </span>
+        ) : (
+          <span className="text-xs text-slate-400">—</span>
+        ),
+    },
+    {
       key: 'patient_name',
       header: 'Patient & Contact',
       sortable: true,
@@ -696,8 +711,9 @@ export const Appointments: React.FC<AppointmentsProps> = (props) => {
               onClick={() =>
                 exportToCsv(
                   `appointments-${fromDate || 'all'}.csv`,
-                  ['Date', 'Time Slot', 'Patient Name', 'Mobile', 'Doctor', 'Clinic', 'Status', 'Notes'],
+                  ['Token', 'Date', 'Time Slot', 'Patient Name', 'Mobile', 'Doctor', 'Clinic', 'Status', 'Notes'],
                   appointments.map((a) => [
+                    a.token_number != null ? `#${a.token_number}` : '',
                     a.appointment_date,
                     a.time_slot,
                     a.patient_name,

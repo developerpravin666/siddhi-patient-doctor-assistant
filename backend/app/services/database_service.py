@@ -181,6 +181,20 @@ class DatabaseService:
             return [row[0] for row in result.all()]
 
     @staticmethod
+    async def get_next_daily_token(
+        session: AsyncSession,
+        appointment_date: str,
+        clinic_id: Optional[str] = None,
+    ) -> int:
+        """Returns the next sequential token number (1, 2, 3...) for the given day."""
+        conditions = [Appointment.appointment_date == appointment_date]
+        if clinic_id:
+            conditions.append(Appointment.clinic_id == clinic_id)
+        res = await session.execute(select(func.max(Appointment.token_number)).where(and_(*conditions)))
+        max_tok = res.scalar_one_or_none() or 0
+        return int(max_tok) + 1
+
+    @staticmethod
     async def create_appointment(data: Dict[str, Any], tenant_schema: str = "public") -> Dict[str, Any]:
         safe_schema = await DatabaseService.resolve_schema(tenant_schema)
         async with open_session_for_schema(safe_schema) as session:
@@ -261,7 +275,8 @@ class DatabaseService:
                     if clean_address:
                         patient.address = clean_address
 
-                # 5. Create new confirmed appointment
+                # 5. Create new confirmed appointment with sequential daily token
+                token_no = await DatabaseService.get_next_daily_token(session, data["date"], clinic_id)
                 new_appointment = Appointment(
                     clinic_id=clinic_id,
                     doctor_id=doctor_id,
@@ -275,6 +290,7 @@ class DatabaseService:
                     time_slot=data["time_slot"],
                     appointment_datetime=utc_dt,
                     status="CONFIRMED",
+                    token_number=token_no,
                     notes=data.get("notes").strip() if isinstance(data.get("notes"), str) and data.get("notes").strip() else None,
                     reminder_sent=False
                 )
@@ -300,6 +316,7 @@ class DatabaseService:
                     "date": new_appointment.appointment_date,
                     "time_slot": new_appointment.time_slot,
                     "status": new_appointment.status,
+                    "token_number": new_appointment.token_number,
                     "appointment_datetime": new_appointment.appointment_datetime.isoformat()
                 }
             except Exception as e:
@@ -488,6 +505,8 @@ class DatabaseService:
                 appt.time_slot = new_time_slot
                 appt.appointment_datetime = utc_dt
                 appt.status = "CONFIRMED"
+                if new_date != old_date or appt.token_number is None:
+                    appt.token_number = await DatabaseService.get_next_daily_token(session, new_date, appt.clinic_id)
                 appt.reminder_sent = False
                 appt.reminder_sent_at = None
 

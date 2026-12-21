@@ -328,6 +328,7 @@ class AppointmentOut(BaseModel):
     time_slot: str
     appointment_datetime: datetime
     status: str
+    token_number: Optional[int] = None
     notes: Optional[str] = None
     reminder_sent: bool
     reminder_sent_at: Optional[datetime] = None

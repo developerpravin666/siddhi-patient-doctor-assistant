@@ -71,6 +71,7 @@ export const PublicBookingPage: React.FC = () => {
   const [submitError, setSubmitError] = useState('');
   const [bookedTicket, setBookedTicket] = useState<{
     id: string;
+    token_number?: number | null;
     patient_name: string;
     mobile_number: string;
     doctor_name: string;
@@ -265,6 +266,14 @@ export const PublicBookingPage: React.FC = () => {
           </div>
 
           <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2 text-xs">
+            {bookedTicket.token_number != null && (
+              <div className="flex items-center justify-between pb-2 mb-1 border-b border-slate-200">
+                <span className="text-slate-600 font-semibold">Token Number (For the Day)</span>
+                <span className="px-2.5 py-0.5 rounded-full bg-indigo-600 text-white font-extrabold text-sm">
+                  #{bookedTicket.token_number}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span className="text-slate-500">Booking ID</span>
               <span className="font-mono font-bold text-slate-800">{bookedTicket.id.slice(0, 8).toUpperCase()}</span>

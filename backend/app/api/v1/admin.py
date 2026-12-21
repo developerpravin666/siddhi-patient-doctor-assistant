@@ -146,7 +146,7 @@ async def _get_target_schemas(
         select(Tenant.schema_name).where(Tenant.status == "ACTIVE").order_by(Tenant.created_at.asc())
     )
     for s_name in res.scalars().all():
-        safe = sanitize_schema_name(s_name)
+        safe = sanitize_schema_name(s_name) if s_name else "clinic_default"
         if safe not in schemas:
             schemas.append(safe)
     return schemas or ["clinic_default"]
@@ -1460,6 +1460,14 @@ async def list_clinics(
                 for c in (await t_sess.execute(select(Clinic))).scalars().all():
                     if not any(existing.id == c.id for existing in clinics):
                         clinics.append(c)
+        except Exception:
+            pass
+
+    if current_user.role == "SUPER_ADMIN" and not is_postgres() and not await _get_selected_super_admin_tenant(db_session):
+        try:
+            for c in (await db_session.execute(select(Clinic))).scalars().all():
+                if not any(existing.id == c.id for existing in clinics):
+                    clinics.append(c)
         except Exception:
             pass
 

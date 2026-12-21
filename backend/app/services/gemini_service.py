@@ -1108,11 +1108,14 @@ class GeminiService:
 
             doc_display = booking_res.get("doctor_name") or session.get("doctor_name") or primary_doctor_name
             spec_display = session.get("doctor_specialty") or primary_doctor_specialty
+            token_no = booking_res.get("token_number")
+            token_line = f"• *Token No:* #{token_no}\n" if token_no is not None else ""
             addr_line = f"\n• *Address:* {session['address']}" if session.get("address") else ""
 
             reply = (
                 "🎉 *Appointment Confirmed!*\n\n"
                 f"• *Booking ID:* #{short_id}\n"
+                f"{token_line}"
                 f"• *Patient:* {session['patient_name']}\n"
                 f"• *Phone:* {session['mobile_number']}{addr_line}\n"
                 f"• *Doctor:* {doc_display} ({spec_display})\n"

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.auth import require_permission, resolve_user_tenant_schema
 from app.core.database import get_db, is_postgres, open_session_for_schema, sanitize_schema_name
 from app.models.domain import AdminUser, Appointment, Clinic, Doctor, Patient, Tenant
+from app.services.database_service import DatabaseService
 from app.services.whatsapp_service import whatsapp_service
 
 router = APIRouter(tags=["Patient Booking Link"])
@@ -501,9 +502,11 @@ async def create_public_booking(
         dt_naive = datetime.strptime(clean_date, "%Y-%m-%d").replace(hour=mins // 60, minute=mins % 60)
         appt_dt = tz.localize(dt_naive).astimezone(timezone.utc)
 
+        target_clinic_id = clinic.id if clinic else doctor.clinic_id
+        token_no = await DatabaseService.get_next_daily_token(t_sess, clean_date, target_clinic_id)
         appt = Appointment(
             tenant_id=tenant.id,
-            clinic_id=clinic.id if clinic else doctor.clinic_id,
+            clinic_id=target_clinic_id,
             doctor_id=doctor.id,
             patient_id=patient.id,
             patient_name=clean_name,
@@ -515,6 +518,7 @@ async def create_public_booking(
             time_slot=clean_slot,
             appointment_datetime=appt_dt,
             status="CONFIRMED",
+            token_number=token_no,
             notes=payload.notes.strip() if payload.notes else "Booked via patient self-booking link",
         )
         t_sess.add(appt)
@@ -525,6 +529,7 @@ async def create_public_booking(
         return {
             "id": appt.id,
             "status": appt.status,
+            "token_number": appt.token_number,
             "patient_name": appt.patient_name,
             "mobile_number": appt.mobile_number,
             "doctor_name": appt.doctor_name,

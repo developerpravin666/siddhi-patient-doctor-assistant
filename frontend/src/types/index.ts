@@ -157,6 +157,7 @@ export interface Appointment {
   time_slot: string;
   appointment_datetime: string;
   status: 'CONFIRMED' | 'COMPLETED' | 'CANCELLED' | 'RESCHEDULED';
+  token_number?: number | null;
   notes?: string | null;
   reminder_sent: boolean;
   reminder_sent_at?: string;

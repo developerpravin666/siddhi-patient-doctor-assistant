@@ -243,6 +243,7 @@ async def book_appointment(
         "clinic_address": result["clinic_address"],
         "date": result["date"],
         "time_slot": result["time_slot"],
+        "token_number": result.get("token_number"),
         "appointment_datetime": result["appointment_datetime"]
     }
 
