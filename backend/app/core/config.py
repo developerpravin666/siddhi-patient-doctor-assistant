@@ -9,7 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(".env", "backend/.env", "../.env"),
+        env_file=("../.env", ".env", "backend/.env"),
         env_file_encoding="utf-8",
         extra="ignore"
     )
@@ -82,7 +82,7 @@ class Settings(BaseSettings):
     # --------------------------------------------------------------------------
     # Database Configuration (PostgreSQL / SQLite)
     # --------------------------------------------------------------------------
-    DATABASE_URL: str = "sqlite+aiosqlite:///./siddhi_assistant.db"
+    DATABASE_URL: str = "postgresql+asyncpg://postgres:siddhi123456@localhost:5432/s_clinic"
 
     # Discrete PostgreSQL parameters (optional, used if provided)
     POSTGRES_SERVER: Optional[str] = None
@@ -170,9 +170,12 @@ class Settings(BaseSettings):
         elif raw_url.startswith("postgresql://"):
             raw_url = "postgresql+asyncpg://" + raw_url[len("postgresql://"):]
 
-        # For asyncpg, replace sslmode with ssl if present in query parameters
-        if "postgresql+asyncpg://" in raw_url and "sslmode=" in raw_url:
-            raw_url = re.sub(r'sslmode=([a-zA-Z0-9_-]+)', r'ssl=\1', raw_url)
+        # For asyncpg, replace sslmode with ssl and strip channel_binding if present
+        if "postgresql+asyncpg://" in raw_url:
+            if "sslmode=" in raw_url:
+                raw_url = re.sub(r'sslmode=([a-zA-Z0-9_-]+)', r'ssl=\1', raw_url)
+            if "channel_binding=" in raw_url:
+                raw_url = re.sub(r'([?&])channel_binding=[^&]*&?', r'\1', raw_url).rstrip('?&')
 
         return raw_url
 
