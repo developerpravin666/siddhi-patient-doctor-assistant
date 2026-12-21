@@ -218,10 +218,12 @@ async def _send_appointment_whatsapp_update(
         wa_svc = WhatsAppService(phone_number_id=phone_id, access_token=token)
         if not wa_svc._is_configured():
             return
+        booking_line = f"• Booking ID: {appt.booking_id}\n" if appt.booking_id else ""
         token_line = f"• Token No: #{appt.token_number}\n" if appt.token_number is not None else ""
         msg = (
             f"Hello *{appt.patient_name}*,\n\n"
             f"Your appointment at *{appt.clinic_name}* has been *{action}*.\n"
+            f"{booking_line}"
             f"{token_line}"
             f"• Doctor: {appt.doctor_name}\n"
             f"• Date: {appt.appointment_date}\n"
@@ -387,6 +389,8 @@ async def update_appointment_status(
             appt.appointment_datetime = db.parse_slot_to_utc(update_data.new_date, update_data.new_time_slot)
             if update_data.new_date != old_date or appt.token_number is None:
                 appt.token_number = await db.get_next_daily_token(t_sess, update_data.new_date, appt.clinic_id)
+            if update_data.new_date != old_date or not appt.booking_id:
+                appt.booking_id = db.generate_booking_id(appt.clinic_name, update_data.new_date, appt.token_number)
             appt.reminder_sent = False  # Reset reminder for rescheduled slot
 
         await t_sess.flush()
@@ -464,6 +468,8 @@ async def update_appointment(
             appt.appointment_datetime = db.parse_slot_to_utc(appt.appointment_date, appt.time_slot)
             if date_changed or appt.token_number is None:
                 appt.token_number = await db.get_next_daily_token(t_sess, appt.appointment_date, appt.clinic_id)
+            if date_changed or not appt.booking_id:
+                appt.booking_id = db.generate_booking_id(appt.clinic_name, appt.appointment_date, appt.token_number)
             appt.reminder_sent = False
 
         await t_sess.flush()

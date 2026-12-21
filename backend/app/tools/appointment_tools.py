@@ -244,6 +244,7 @@ async def book_appointment(
         "date": result["date"],
         "time_slot": result["time_slot"],
         "token_number": result.get("token_number"),
+        "booking_id": result.get("booking_id"),
         "appointment_datetime": result["appointment_datetime"]
     }
 

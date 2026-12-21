@@ -1112,9 +1112,10 @@ class GeminiService:
             token_line = f"• *Token No:* #{token_no}\n" if token_no is not None else ""
             addr_line = f"\n• *Address:* {session['address']}" if session.get("address") else ""
 
+            display_booking_id = booking_res.get("booking_id") or f"#{short_id}"
             reply = (
                 "🎉 *Appointment Confirmed!*\n\n"
-                f"• *Booking ID:* #{short_id}\n"
+                f"• *Booking ID:* {display_booking_id}\n"
                 f"{token_line}"
                 f"• *Patient:* {session['patient_name']}\n"
                 f"• *Phone:* {session['mobile_number']}{addr_line}\n"

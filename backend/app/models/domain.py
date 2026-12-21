@@ -204,6 +204,7 @@ class Appointment(Base):
 
     status: Mapped[str] = mapped_column(String(25), default="CONFIRMED")  # CONFIRMED, COMPLETED, CANCELLED, RESCHEDULED
     token_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    booking_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     reminder_sent: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     reminder_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

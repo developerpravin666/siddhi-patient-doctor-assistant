@@ -329,6 +329,7 @@ class AppointmentOut(BaseModel):
     appointment_datetime: datetime
     status: str
     token_number: Optional[int] = None
+    booking_id: Optional[str] = None
     notes: Optional[str] = None
     reminder_sent: bool
     reminder_sent_at: Optional[datetime] = None

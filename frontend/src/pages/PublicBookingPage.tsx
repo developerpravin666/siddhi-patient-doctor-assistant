@@ -72,6 +72,7 @@ export const PublicBookingPage: React.FC = () => {
   const [bookedTicket, setBookedTicket] = useState<{
     id: string;
     token_number?: number | null;
+    booking_id?: string | null;
     patient_name: string;
     mobile_number: string;
     doctor_name: string;
@@ -276,7 +277,7 @@ export const PublicBookingPage: React.FC = () => {
             )}
             <div className="flex justify-between">
               <span className="text-slate-500">Booking ID</span>
-              <span className="font-mono font-bold text-slate-800">{bookedTicket.id.slice(0, 8).toUpperCase()}</span>
+              <span className="font-mono font-bold text-slate-800">{bookedTicket.booking_id || bookedTicket.id.slice(0, 8).toUpperCase()}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-500">Patient</span>

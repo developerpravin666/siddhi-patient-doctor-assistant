@@ -181,6 +181,26 @@ class DatabaseService:
             return [row[0] for row in result.all()]
 
     @staticmethod
+    def generate_booking_id(
+        clinic_name: Optional[str],
+        appointment_date: str,
+        token_number: int,
+    ) -> str:
+        """Builds booking ID as '<FIRST_2_LETTERS_OF_CLINIC>-YYYY-MM-DD-<TOKEN>' with zero-padded month and day."""
+        letters = "".join(ch for ch in (clinic_name or "") if ch.isalpha()).upper()
+        prefix = (letters[:2] or "CL").ljust(2, "X")
+        clean_date = (appointment_date or "").strip()
+        parts = clean_date.split("-")
+        if len(parts) == 3 and all(p.isdigit() for p in parts):
+            clean_date = f"{int(parts[0]):04d}-{int(parts[1]):02d}-{int(parts[2]):02d}"
+        else:
+            try:
+                clean_date = parser.parse(clean_date).strftime("%Y-%m-%d")
+            except Exception:
+                pass
+        return f"{prefix}-{clean_date}-{token_number}"
+
+    @staticmethod
     async def get_next_daily_token(
         session: AsyncSession,
         appointment_date: str,
@@ -275,8 +295,9 @@ class DatabaseService:
                     if clean_address:
                         patient.address = clean_address
 
-                # 5. Create new confirmed appointment with sequential daily token
+                # 5. Create new confirmed appointment with sequential daily token & booking ID
                 token_no = await DatabaseService.get_next_daily_token(session, data["date"], clinic_id)
+                booking_id = DatabaseService.generate_booking_id(clinic_name, data["date"], token_no)
                 new_appointment = Appointment(
                     clinic_id=clinic_id,
                     doctor_id=doctor_id,
@@ -291,6 +312,7 @@ class DatabaseService:
                     appointment_datetime=utc_dt,
                     status="CONFIRMED",
                     token_number=token_no,
+                    booking_id=booking_id,
                     notes=data.get("notes").strip() if isinstance(data.get("notes"), str) and data.get("notes").strip() else None,
                     reminder_sent=False
                 )
@@ -317,6 +339,7 @@ class DatabaseService:
                     "time_slot": new_appointment.time_slot,
                     "status": new_appointment.status,
                     "token_number": new_appointment.token_number,
+                    "booking_id": new_appointment.booking_id,
                     "appointment_datetime": new_appointment.appointment_datetime.isoformat()
                 }
             except Exception as e:
@@ -507,6 +530,8 @@ class DatabaseService:
                 appt.status = "CONFIRMED"
                 if new_date != old_date or appt.token_number is None:
                     appt.token_number = await DatabaseService.get_next_daily_token(session, new_date, appt.clinic_id)
+                if new_date != old_date or not appt.booking_id:
+                    appt.booking_id = DatabaseService.generate_booking_id(appt.clinic_name, new_date, appt.token_number)
                 appt.reminder_sent = False
                 appt.reminder_sent_at = None
 

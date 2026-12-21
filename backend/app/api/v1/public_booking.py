@@ -503,7 +503,9 @@ async def create_public_booking(
         appt_dt = tz.localize(dt_naive).astimezone(timezone.utc)
 
         target_clinic_id = clinic.id if clinic else doctor.clinic_id
+        clinic_name_val = clinic.name if clinic else tenant.name
         token_no = await DatabaseService.get_next_daily_token(t_sess, clean_date, target_clinic_id)
+        booking_id = DatabaseService.generate_booking_id(clinic_name_val, clean_date, token_no)
         appt = Appointment(
             tenant_id=tenant.id,
             clinic_id=target_clinic_id,
@@ -512,13 +514,14 @@ async def create_public_booking(
             patient_name=clean_name,
             mobile_number=norm_phone,
             doctor_name=doctor.name,
-            clinic_name=clinic.name if clinic else tenant.name,
+            clinic_name=clinic_name_val,
             clinic_address=clinic.address if clinic else "",
             appointment_date=clean_date,
             time_slot=clean_slot,
             appointment_datetime=appt_dt,
             status="CONFIRMED",
             token_number=token_no,
+            booking_id=booking_id,
             notes=payload.notes.strip() if payload.notes else "Booked via patient self-booking link",
         )
         t_sess.add(appt)
@@ -530,6 +533,7 @@ async def create_public_booking(
             "id": appt.id,
             "status": appt.status,
             "token_number": appt.token_number,
+            "booking_id": appt.booking_id,
             "patient_name": appt.patient_name,
             "mobile_number": appt.mobile_number,
             "doctor_name": appt.doctor_name,

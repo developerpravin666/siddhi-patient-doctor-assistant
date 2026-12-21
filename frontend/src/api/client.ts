@@ -966,6 +966,7 @@ export const createPublicBooking = async (
   id: string;
   status: string;
   token_number?: number | null;
+  booking_id?: string | null;
   patient_name: string;
   mobile_number: string;
   doctor_name: string;
