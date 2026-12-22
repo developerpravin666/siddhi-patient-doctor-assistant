@@ -80,8 +80,10 @@ class Tenant(Base):
     monthly_price: Mapped[int] = mapped_column(Integer, default=0)
     billing_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Per-tenant Database & Automated Excel Backup Settings
-    db_type: Mapped[str] = mapped_column(String(20), default="POSTGRESQL")  # POSTGRESQL, SQLITE
+    db_type: Mapped[str] = mapped_column(String(20), default="SQLITE")  # SQLITE (default local), POSTGRESQL
     sqlite_db_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    pg_mode: Mapped[str] = mapped_column(String(20), default="LOCAL")  # LOCAL, CLOUD
+    pg_connection_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     backup_frequency: Mapped[str] = mapped_column(String(20), default="NONE")  # NONE, DAILY, WEEKLY, MONTHLY
     last_backup_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_backup_file: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)

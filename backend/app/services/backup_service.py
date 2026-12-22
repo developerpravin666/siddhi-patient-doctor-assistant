@@ -13,6 +13,7 @@ from app.core.database import (
     is_postgres,
     open_tenant_session,
     provision_tenant_schema,
+    provision_tenant_pg_url,
     provision_tenant_sqlite,
     resolve_tenant_sqlite_path,
     sanitize_schema_name,
@@ -232,10 +233,11 @@ async def migrate_tenant_database(
     tenant: Tenant,
     target_db_type: str,
     target_sqlite_path: Optional[str] = None,
+    target_pg_url: Optional[str] = None,
 ) -> Tuple[str, Dict[str, int]]:
     """
     Migrates and upserts tenant clinical data (clinics, doctors, patients, appointments, admin_users)
-    when Super Admin switches a tenant between POSTGRESQL and local SQLITE.
+    when Super Admin switches a tenant between POSTGRESQL (local/cloud) and local SQLITE.
     Returns (resolved_target, synced_counts).
     """
     src_type = (tenant.db_type or "POSTGRESQL").upper()
@@ -246,17 +248,28 @@ async def migrate_tenant_database(
         if dst_type == "SQLITE"
         else None
     )
+    resolved_pg_url = (target_pg_url or "").strip() or None if dst_type == "POSTGRESQL" else None
 
     if dst_type == "SQLITE":
         await provision_tenant_sqlite(resolved_sqlite)  # type: ignore[arg-type]
+    elif resolved_pg_url:
+        await provision_tenant_pg_url(tenant.schema_name, resolved_pg_url)
     else:
         await provision_tenant_schema(tenant.schema_name)
 
-    if src_type == dst_type and (dst_type != "SQLITE" or resolved_sqlite == tenant.sqlite_db_path):
+    if src_type == dst_type and (
+        (dst_type == "SQLITE" and resolved_sqlite == tenant.sqlite_db_path)
+        or (dst_type == "POSTGRESQL" and (resolved_pg_url or None) == (tenant.pg_connection_url or None))
+    ):
         return (resolved_sqlite or tenant.schema_name), {"clinics": 0, "doctors": 0, "patients": 0, "appointments": 0, "users": 0}
 
     # Read from source DB
-    async with open_tenant_session(tenant.schema_name, src_type, tenant.sqlite_db_path) as src_sess:
+    async with open_tenant_session(
+        tenant.schema_name,
+        src_type,
+        tenant.sqlite_db_path,
+        pg_connection_url=tenant.pg_connection_url,
+    ) as src_sess:
         clinics = (await src_sess.execute(select(Clinic))).scalars().all()
         doctors = (await src_sess.execute(select(Doctor))).scalars().all()
         patients = (await src_sess.execute(select(Patient))).scalars().all()
@@ -264,7 +277,12 @@ async def migrate_tenant_database(
         users = (await src_sess.execute(select(AdminUser))).scalars().all()
 
     # Upsert (insert + update) into target DB so both databases stay in sync
-    async with open_tenant_session(tenant.schema_name, dst_type, resolved_sqlite) as dst_sess:
+    async with open_tenant_session(
+        tenant.schema_name,
+        dst_type,
+        resolved_sqlite,
+        pg_connection_url=resolved_pg_url,
+    ) as dst_sess:
         for c in clinics:
             await _upsert_by_id(dst_sess, Clinic, c.id, {
                 "tenant_id": c.tenant_id,
@@ -432,6 +450,7 @@ async def compare_tenant_databases(
     tenant: Tenant,
     target_db_type: str,
     target_sqlite_path: Optional[str] = None,
+    target_pg_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Compares tenant data between current active DB and target DB without modifying either.
@@ -445,8 +464,14 @@ async def compare_tenant_databases(
         if dst_type == "SQLITE"
         else None
     )
+    resolved_pg_url = (target_pg_url or "").strip() or None if dst_type == "POSTGRESQL" else None
 
-    async with open_tenant_session(tenant.schema_name, src_type, tenant.sqlite_db_path) as src_sess:
+    async with open_tenant_session(
+        tenant.schema_name,
+        src_type,
+        tenant.sqlite_db_path,
+        pg_connection_url=tenant.pg_connection_url,
+    ) as src_sess:
         src_clinics = (await src_sess.execute(select(Clinic))).scalars().all()
         src_doctors = (await src_sess.execute(select(Doctor))).scalars().all()
         src_patients = (await src_sess.execute(select(Patient))).scalars().all()
@@ -465,7 +490,12 @@ async def compare_tenant_databases(
 
     if target_exists:
         try:
-            async with open_tenant_session(tenant.schema_name, dst_type, resolved_sqlite) as dst_sess:
+            async with open_tenant_session(
+                tenant.schema_name,
+                dst_type,
+                resolved_sqlite,
+                pg_connection_url=resolved_pg_url,
+            ) as dst_sess:
                 dst_clinics = (await dst_sess.execute(select(Clinic))).scalars().all()
                 dst_doctors = (await dst_sess.execute(select(Doctor))).scalars().all()
                 dst_patients = (await dst_sess.execute(select(Patient))).scalars().all()

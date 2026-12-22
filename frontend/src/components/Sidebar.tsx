@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Mail,
   Calculator,
+  Database,
   X
 } from 'lucide-react';
 import { UserRole, AdminUser } from '../types';
@@ -133,6 +134,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               icon: Calculator,
               badge: 'Voice',
               badgeColor: 'bg-purple-900/60 text-purple-200 border-purple-700/60',
+              isVisible: true,
+            },
+            {
+              id: 'db-sync',
+              path: '/db-sync',
+              label: 'Database Sync',
+              icon: Database,
               isVisible: true,
             },
           ],

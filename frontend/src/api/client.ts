@@ -217,6 +217,8 @@ export const createTenant = async (data: {
   admin_password?: string;
   status?: string;
   db_type?: 'POSTGRESQL' | 'SQLITE';
+  pg_mode?: 'LOCAL' | 'CLOUD';
+  pg_connection_url?: string;
   sqlite_db_path?: string;
   backup_frequency?: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
 }): Promise<Tenant> => {
@@ -248,13 +250,24 @@ export interface TenantDbCompareResult {
 export const compareTenantDatabase = async (
   tenantId: string,
   targetDbType: 'POSTGRESQL' | 'SQLITE',
-  sqliteDbPath?: string
+  sqliteDbPath?: string,
+  pgConnectionUrl?: string
 ): Promise<TenantDbCompareResult> => {
   const res = await api.get(`/api/v1/admin/tenants/${tenantId}/db-compare`, {
     params: {
       target_db_type: targetDbType,
       sqlite_db_path: sqliteDbPath || undefined,
+      pg_connection_url: pgConnectionUrl || undefined,
     },
+  });
+  return res.data;
+};
+
+export const testPgConnection = async (
+  pgConnectionUrl: string
+): Promise<{ ok: boolean; version?: string; message: string }> => {
+  const res = await api.post('/api/v1/admin/tenants/test-pg-connection', {
+    pg_connection_url: pgConnectionUrl,
   });
   return res.data;
 };
@@ -268,6 +281,8 @@ export const updateTenant = async (
     owner_email?: string;
     status?: string;
     db_type?: 'POSTGRESQL' | 'SQLITE';
+    pg_mode?: 'LOCAL' | 'CLOUD';
+    pg_connection_url?: string;
     sqlite_db_path?: string;
     migrate_data?: boolean;
     backup_frequency?: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
@@ -976,6 +991,87 @@ export const createPublicBooking = async (
   time_slot: string;
 }> => {
   const res = await api.post(`/api/v1/public/booking/${tenantSchema}/book`, data);
+  return res.data;
+};
+
+// -----------------------------------------------------------------------------
+// PostgreSQL Database Backup & Restore / Sync (SUPER_ADMIN only)
+// -----------------------------------------------------------------------------
+export interface DbSyncTestResult {
+  ok: boolean;
+  message: string;
+  version?: string;
+  database?: string;
+  masked_url?: string;
+  schemas?: string[];
+  tables_count?: number;
+}
+
+export interface DbSyncCompareTable {
+  schema: string;
+  table: string;
+  source_count: number;
+  target_count: number;
+  exists_in_target: boolean;
+  diff: number;
+}
+
+export interface DbSyncCompareResult {
+  source_masked: string;
+  target_masked: string;
+  schemas: string[];
+  tables: DbSyncCompareTable[];
+  total_source_rows: number;
+  total_target_rows: number;
+}
+
+export interface DbSyncExecuteTableResult {
+  schema: string;
+  table: string;
+  source_count: number;
+  synced_count: number;
+  status: 'OK' | 'SKIPPED' | 'ERROR';
+  error?: string;
+}
+
+export interface DbSyncExecuteResult {
+  ok: boolean;
+  mode: 'upsert' | 'replace';
+  source_masked: string;
+  target_masked: string;
+  duration_seconds: number;
+  total_tables: number;
+  total_rows_copied: number;
+  error_count: number;
+  results: DbSyncExecuteTableResult[];
+}
+
+export const testDbSyncConnection = async (data: {
+  use_default?: boolean;
+  pg_url?: string;
+}): Promise<DbSyncTestResult> => {
+  const res = await api.post('/api/v1/admin/db-sync/test-connection', data);
+  return res.data;
+};
+
+export const compareDbSync = async (data: {
+  source_use_default: boolean;
+  source_url?: string;
+  target_url: string;
+  schemas?: string[];
+}): Promise<DbSyncCompareResult> => {
+  const res = await api.post('/api/v1/admin/db-sync/compare', data);
+  return res.data;
+};
+
+export const executeDbSync = async (data: {
+  source_use_default: boolean;
+  source_url?: string;
+  target_url: string;
+  mode: 'upsert' | 'replace';
+  schemas?: string[];
+}): Promise<DbSyncExecuteResult> => {
+  const res = await api.post('/api/v1/admin/db-sync/execute', data);
   return res.data;
 };
 

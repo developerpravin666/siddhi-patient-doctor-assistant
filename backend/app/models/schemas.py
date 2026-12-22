@@ -92,8 +92,10 @@ class TenantCreate(BaseModel):
     status: str = "ACTIVE"
     subscription_plan: str = "TRIAL"
     subscription_days: int = 14
-    db_type: str = Field("POSTGRESQL", description="POSTGRESQL or SQLITE")
+    db_type: str = Field("SQLITE", description="SQLITE (local default) or POSTGRESQL")
     sqlite_db_path: Optional[str] = None
+    pg_mode: str = Field("LOCAL", description="LOCAL or CLOUD")
+    pg_connection_url: Optional[str] = None
     backup_frequency: str = Field("NONE", description="NONE, DAILY, WEEKLY, MONTHLY")
 
 
@@ -105,6 +107,8 @@ class TenantUpdate(BaseModel):
     status: Optional[str] = None
     db_type: Optional[str] = Field(None, description="POSTGRESQL or SQLITE")
     sqlite_db_path: Optional[str] = None
+    pg_mode: Optional[str] = Field(None, description="LOCAL or CLOUD")
+    pg_connection_url: Optional[str] = None
     migrate_data: bool = Field(True, description="Copy existing tenant data when switching DB engine")
     backup_frequency: Optional[str] = Field(None, description="NONE, DAILY, WEEKLY, MONTHLY")
 
@@ -117,8 +121,10 @@ class TenantOut(BaseModel):
     owner_phone: Optional[str] = None
     owner_email: Optional[str] = None
     status: str
-    db_type: str = "POSTGRESQL"
+    db_type: str = "SQLITE"
     sqlite_db_path: Optional[str] = None
+    pg_mode: str = "LOCAL"
+    pg_connection_url: Optional[str] = None
     backup_frequency: str = "NONE"
     last_backup_at: Optional[datetime] = None
     last_backup_file: Optional[str] = None

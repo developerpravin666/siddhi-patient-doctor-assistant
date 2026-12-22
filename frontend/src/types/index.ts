@@ -129,6 +129,8 @@ export interface Tenant {
   owner_email?: string;
   status: 'ACTIVE' | 'SUSPENDED';
   db_type?: 'POSTGRESQL' | 'SQLITE';
+  pg_mode?: 'LOCAL' | 'CLOUD';
+  pg_connection_url?: string | null;
   sqlite_db_path?: string | null;
   backup_frequency?: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
   last_backup_at?: string | null;

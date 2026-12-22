@@ -241,7 +241,11 @@ export const TenantsManagement: React.FC<{ defaultMode?: 'server' | 'client' }> 
             }`}
           >
             <Database className="w-3 h-3" />
-            {tenant.db_type === 'SQLITE' ? 'SQLite (Local)' : 'PostgreSQL'}
+            {tenant.db_type === 'SQLITE'
+              ? 'SQLite (Local)'
+              : tenant.pg_mode === 'CLOUD'
+              ? 'PostgreSQL (Cloud)'
+              : 'PostgreSQL (Local)'}
           </span>
           <div className="flex items-center gap-1.5 pt-0.5">
             <button

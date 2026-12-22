@@ -82,7 +82,8 @@ class Settings(BaseSettings):
     # --------------------------------------------------------------------------
     # Database Configuration (PostgreSQL / SQLite)
     # --------------------------------------------------------------------------
-    DATABASE_URL: str = "postgresql+asyncpg://postgres:siddhi123456@localhost:5432/s_clinic"
+    # DATABASE_URL: str = "postgresql+asyncpg://postgres:siddhi123456@localhost:5432/s_clinic"
+    DATABASE_URL: str = "postgresql://neondb_owner:npg_gYWSPd0Fc9OE@ep-red-band-bioelmoa-pooler.c-5.ap-southeast-1.aws.neon.tech/s_clinic?sslmode=require&channel_binding=require"
 
     # Discrete PostgreSQL parameters (optional, used if provided)
     POSTGRES_SERVER: Optional[str] = None

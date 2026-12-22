@@ -22,6 +22,7 @@ import { Patients } from './pages/Patients';
 import { WhatsAppConfigPage } from './pages/WhatsAppConfig';
 import { SettingsPage } from './pages/Settings';
 import { TenantsManagement } from './pages/TenantsManagement';
+import { DatabaseSync } from './pages/DatabaseSync';
 import { SubscriptionsManagement } from './pages/SubscriptionsManagement';
 import { BillingPage } from './pages/BillingPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
@@ -146,6 +147,15 @@ export const App: React.FC = () => {
               element={
                 <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
                   <AICalculator />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="db-sync"
+              element={
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                  <DatabaseSync />
                 </ProtectedRoute>
               }
             />

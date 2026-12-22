@@ -11,6 +11,50 @@ from app.core.config import settings
 logger = logging.getLogger("database")
 _sqlite_engines: Dict[str, Any] = {}
 _sqlite_session_makers: Dict[str, async_sessionmaker] = {}
+_pg_engines: Dict[str, Any] = {}
+_pg_session_makers: Dict[str, async_sessionmaker] = {}
+
+
+def normalize_pg_url(raw_url: str) -> str:
+    """Normalizes a PostgreSQL connection string for SQLAlchemy + asyncpg."""
+    url = (raw_url or "").strip()
+    if url.startswith("postgres://"):
+        url = "postgresql+asyncpg://" + url[len("postgres://"):]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+asyncpg://" + url[len("postgresql://"):]
+    if "sslmode=" in url:
+        url = re.sub(r"sslmode=([a-zA-Z0-9_-]+)", r"ssl=\1", url)
+    if "channel_binding=" in url:
+        url = re.sub(r"([?&])channel_binding=[^&]*&?", r"\1", url).rstrip("?&")
+    return url
+
+
+def mask_pg_url(raw_url: Optional[str]) -> Optional[str]:
+    if not raw_url:
+        return raw_url
+    return re.sub(r":([^/@]+)@", r":******@", raw_url)
+
+
+def get_pg_session_maker(pg_url: str) -> async_sessionmaker:
+    norm_url = normalize_pg_url(pg_url)
+    if norm_url not in _pg_session_makers:
+        eng = create_engine_instance(norm_url)
+        _pg_engines[norm_url] = eng
+        _pg_session_makers[norm_url] = async_sessionmaker(
+            bind=eng,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            autocommit=False,
+            autoflush=False,
+        )
+    return _pg_session_makers[norm_url]
+
+
+async def provision_tenant_pg_url(schema_name: str, pg_url: str) -> str:
+    norm_url = normalize_pg_url(pg_url)
+    get_pg_session_maker(norm_url)
+    eng = _pg_engines[norm_url]
+    return await provision_tenant_schema(schema_name, eng=eng)
 
 
 def create_engine_instance(db_url: str):
@@ -295,6 +339,36 @@ def get_sqlite_session_maker(sqlite_path: str) -> async_sessionmaker:
     return _sqlite_session_makers[abs_path]
 
 
+async def _sync_sqlite_missing_columns(conn) -> None:
+    """Safely adds any missing model columns to existing SQLite tables."""
+    for table in Base.metadata.sorted_tables:
+        res = await conn.execute(text(f'PRAGMA table_info("{table.name}")'))
+        existing_cols = {row[1] for row in res.fetchall()}
+        if not existing_cols:
+            continue
+        for col in table.columns:
+            if col.name in existing_cols:
+                continue
+            col_type = col.type.compile(dialect=conn.dialect)
+            default_sql = ""
+            if col.default is not None and getattr(col.default, "is_scalar", False):
+                arg = col.default.arg
+                if isinstance(arg, bool):
+                    default_sql = f" DEFAULT {1 if arg else 0}"
+                elif isinstance(arg, (int, float)):
+                    default_sql = f" DEFAULT {arg}"
+                elif isinstance(arg, str):
+                    escaped = arg.replace("'", "''")
+                    default_sql = f" DEFAULT '{escaped}'"
+            try:
+                await conn.execute(
+                    text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col_type}{default_sql};')
+                )
+                logger.info(f"SQLite migration: added column {table.name}.{col.name}")
+            except Exception as mig_err:
+                logger.warning(f"SQLite migration skipped {table.name}.{col.name}: {mig_err}")
+
+
 async def provision_tenant_sqlite(sqlite_path: str) -> str:
     """
     Provisions a local SQLite database file for a tenant with all clinical tables.
@@ -304,22 +378,7 @@ async def provision_tenant_sqlite(sqlite_path: str) -> str:
     eng = _sqlite_engines[abs_path]
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        try:
-            await conn.execute(text("ALTER TABLE doctors ADD COLUMN consultation_fee INTEGER;"))
-        except Exception:
-            pass
-        try:
-            await conn.execute(text("ALTER TABLE doctors ADD COLUMN show_fee_to_patient BOOLEAN DEFAULT 1;"))
-        except Exception:
-            pass
-        try:
-            await conn.execute(text("ALTER TABLE patients ADD COLUMN height_cm REAL;"))
-        except Exception:
-            pass
-        try:
-            await conn.execute(text("ALTER TABLE patients ADD COLUMN weight_kg REAL;"))
-        except Exception:
-            pass
+        await _sync_sqlite_missing_columns(conn)
     logger.info(f"Provisioned local SQLite database for tenant at: {abs_path}")
     return abs_path
 
@@ -329,10 +388,11 @@ async def open_tenant_session(
     schema_name: str,
     db_type: str = "POSTGRESQL",
     sqlite_db_path: Optional[str] = None,
+    pg_connection_url: Optional[str] = None,
 ) -> AsyncGenerator[AsyncSession, None]:
     """
-    Opens an AsyncSession routed either to the tenant's dedicated local SQLite file
-    or to the tenant's dedicated PostgreSQL schema.
+    Opens an AsyncSession routed either to the tenant's dedicated local SQLite file,
+    a custom Local/Cloud PostgreSQL connection string, or the default PostgreSQL schema.
     """
     if (db_type or "POSTGRESQL").upper() == "SQLITE":
         target_path = resolve_tenant_sqlite_path(schema_name, sqlite_db_path)
@@ -340,6 +400,15 @@ async def open_tenant_session(
         maker = get_sqlite_session_maker(target_path)
         async with maker() as session:
             try:
+                yield session
+            finally:
+                await session.close()
+    elif pg_connection_url and pg_connection_url.strip():
+        maker = get_pg_session_maker(pg_connection_url.strip())
+        safe_schema = sanitize_schema_name(schema_name)
+        async with maker() as session:
+            try:
+                await session.execute(text(f'SET search_path TO "{safe_schema}", public;'))
                 yield session
             finally:
                 await session.close()
@@ -367,33 +436,46 @@ async def get_tenant_db_meta(schema_name: str) -> tuple[str, Optional[str]]:
     """
     Looks up (db_type, sqlite_db_path) for a tenant schema in public.tenants.
     """
+    db_type, sqlite_path, _ = await get_tenant_db_config(schema_name)
+    return (db_type, sqlite_path)
+
+
+async def get_tenant_db_config(schema_name: str) -> tuple[str, Optional[str], Optional[str]]:
+    """
+    Looks up (db_type, sqlite_db_path, pg_connection_url) for a tenant schema in public.tenants.
+    """
     safe_schema = sanitize_schema_name(schema_name)
     try:
         async with AsyncSessionLocal() as meta_sess:
             if is_postgres():
                 await meta_sess.execute(text("SET search_path TO public;"))
             row = (await meta_sess.execute(
-                text("SELECT db_type, sqlite_db_path FROM public.tenants WHERE schema_name = :s LIMIT 1;")
+                text("SELECT db_type, sqlite_db_path, pg_connection_url FROM public.tenants WHERE schema_name = :s LIMIT 1;")
                 if is_postgres() else
-                text("SELECT db_type, sqlite_db_path FROM tenants WHERE schema_name = :s LIMIT 1;"),
+                text("SELECT db_type, sqlite_db_path, pg_connection_url FROM tenants WHERE schema_name = :s LIMIT 1;"),
                 {"s": safe_schema},
             )).first()
             if row:
-                return ((row[0] or "POSTGRESQL").upper(), row[1])
+                return ((row[0] or "POSTGRESQL").upper(), row[1], row[2])
     except Exception:
         pass
-    return ("POSTGRESQL", None)
+    return ("POSTGRESQL", None, None)
 
 
 @asynccontextmanager
 async def open_session_for_schema(schema_name: str) -> AsyncGenerator[AsyncSession, None]:
     """
     Opens an AsyncSession routed automatically to the tenant's configured DB
-    (local SQLite file when db_type='SQLITE', or PostgreSQL schema otherwise).
+    (local SQLite file when db_type='SQLITE', custom Local/Cloud PostgreSQL, or default PostgreSQL schema).
     """
     safe_schema = sanitize_schema_name(schema_name)
-    db_type, sqlite_path = await get_tenant_db_meta(safe_schema)
-    async with open_tenant_session(safe_schema, db_type=db_type, sqlite_db_path=sqlite_path) as session:
+    db_type, sqlite_path, pg_url = await get_tenant_db_config(safe_schema)
+    async with open_tenant_session(
+        safe_schema,
+        db_type=db_type,
+        sqlite_db_path=sqlite_path,
+        pg_connection_url=pg_url,
+    ) as session:
         yield session
 
 
@@ -462,7 +544,7 @@ async def init_db():
                         max_staff INTEGER DEFAULT 10,
                         monthly_price INTEGER DEFAULT 0,
                         billing_notes TEXT,
-                        db_type VARCHAR(20) DEFAULT 'POSTGRESQL',
+                        db_type VARCHAR(20) DEFAULT 'SQLITE',
                         sqlite_db_path VARCHAR(255),
                         backup_frequency VARCHAR(20) DEFAULT 'NONE',
                         last_backup_at TIMESTAMP WITH TIME ZONE,
@@ -588,8 +670,10 @@ async def init_db():
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS max_staff INTEGER DEFAULT 10;",
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS monthly_price INTEGER DEFAULT 0;",
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS billing_notes TEXT;",
-                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS db_type VARCHAR(20) DEFAULT 'POSTGRESQL';",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS db_type VARCHAR(20) DEFAULT 'SQLITE';",
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS sqlite_db_path VARCHAR(255);",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS pg_mode VARCHAR(20) DEFAULT 'LOCAL';",
+                    "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS pg_connection_url TEXT;",
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS backup_frequency VARCHAR(20) DEFAULT 'NONE';",
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS last_backup_at TIMESTAMP WITH TIME ZONE;",
                     "ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS last_backup_file VARCHAR(255);",
@@ -640,6 +724,7 @@ async def init_db():
                     pass
             else:
                 await conn.run_sync(Base.metadata.create_all)
+                await _sync_sqlite_missing_columns(conn)
 
         dialect_name = engine.dialect.name
         logger.info(f"Database ({dialect_name}) public tables initialized successfully.")
@@ -689,6 +774,7 @@ async def init_db():
             AsyncSessionLocal.configure(bind=engine)
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
+                await _sync_sqlite_missing_columns(conn)
             logger.info("Resilient local database schema initialized successfully.")
         else:
             raise e

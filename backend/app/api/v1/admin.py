@@ -11,11 +11,14 @@ from app.core.database import (
     get_db,
     sanitize_schema_name,
     provision_tenant_schema,
+    provision_tenant_pg_url,
     provision_tenant_sqlite,
     resolve_tenant_sqlite_path,
     open_tenant_session,
     open_session_for_schema,
     get_tenant_db_meta,
+    mask_pg_url,
+    normalize_pg_url,
     is_postgres,
 )
 from app.core.security import get_password_hash
@@ -247,7 +250,34 @@ async def list_tenants(
         stmt = stmt.limit(limit).offset(offset or 0)
 
     result = await db_session.execute(stmt)
-    return result.scalars().all()
+    return [_safe_tenant_out(t) for t in result.scalars().all()]
+
+
+def _safe_tenant_out(tenant: Tenant) -> TenantOut:
+    out = TenantOut.model_validate(tenant)
+    out.pg_connection_url = mask_pg_url(tenant.pg_connection_url)
+    return out
+
+
+@router.post("/tenants/test-pg-connection")
+async def test_pg_connection(
+    payload: Dict[str, Any],
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
+):
+    raw_url = (payload.get("pg_connection_url") or "").strip()
+    if not raw_url:
+        raise HTTPException(status_code=400, detail="PostgreSQL connection string is required.")
+    norm = normalize_pg_url(raw_url)
+    from sqlalchemy.ext.asyncio import create_async_engine
+    test_eng = create_async_engine(norm, pool_pre_ping=True, connect_args={"timeout": 5})
+    try:
+        async with test_eng.connect() as conn:
+            ver = (await conn.execute(text("SELECT version();"))).scalar_one_or_none()
+        return {"ok": True, "version": str(ver or "PostgreSQL"), "message": "Connection successful."}
+    except Exception as e:
+        return {"ok": False, "message": f"Connection failed: {str(e)}"}
+    finally:
+        await test_eng.dispose()
 
 
 @router.post("/tenants", response_model=TenantOut, status_code=status.HTTP_201_CREATED)
@@ -258,9 +288,13 @@ async def create_tenant(
 ):
     # Provision isolated PostgreSQL schema or local SQLite file for this clinic tenant
     schema_name = payload.schema_name or sanitize_schema_name(f"clinic_{payload.name}")
-    db_type = (payload.db_type or "POSTGRESQL").strip().upper()
+    db_type = (payload.db_type or "SQLITE").strip().upper()
     if db_type not in ("POSTGRESQL", "SQLITE"):
         raise HTTPException(status_code=400, detail="db_type must be POSTGRESQL or SQLITE")
+    pg_mode = (payload.pg_mode or "LOCAL").strip().upper()
+    if pg_mode not in ("LOCAL", "CLOUD"):
+        raise HTTPException(status_code=400, detail="pg_mode must be LOCAL or CLOUD")
+    pg_url = (payload.pg_connection_url or "").strip() or None
     backup_freq = (payload.backup_frequency or "NONE").strip().upper()
     if backup_freq not in ("NONE", "DAILY", "WEEKLY", "MONTHLY"):
         raise HTTPException(status_code=400, detail="backup_frequency must be NONE, DAILY, WEEKLY, or MONTHLY")
@@ -269,6 +303,8 @@ async def create_tenant(
     if db_type == "SQLITE":
         sqlite_path = resolve_tenant_sqlite_path(schema_name, payload.sqlite_db_path)
         await provision_tenant_sqlite(sqlite_path)
+    elif pg_url:
+        await provision_tenant_pg_url(schema_name, pg_url)
     else:
         await provision_tenant_schema(schema_name)
 
@@ -286,6 +322,8 @@ async def create_tenant(
         status=payload.status,
         db_type=db_type,
         sqlite_db_path=sqlite_path,
+        pg_mode=pg_mode,
+        pg_connection_url=pg_url if db_type == "POSTGRESQL" else None,
         backup_frequency=backup_freq,
         subscription_plan=plan_key,
         subscription_status="ACTIVE" if payload.status == "ACTIVE" else "SUSPENDED",
@@ -380,6 +418,54 @@ async def create_tenant(
                 is_active=True,
             ))
         await db_session.commit()
+    elif db_type == "POSTGRESQL" and pg_url:
+        import uuid
+        clinic_admin_id = str(uuid.uuid4())
+        clinic_perms = get_default_permissions("CLINIC_ADMIN")
+        async with open_tenant_session(schema_name, "POSTGRESQL", None, pg_connection_url=pg_url) as pg_sess:
+            pg_sess.add(clinic)
+            pg_sess.add(AdminUser(
+                id=clinic_admin_id,
+                username=raw_username,
+                hashed_password=hashed_pwd,
+                full_name=admin_fullname,
+                role="CLINIC_ADMIN",
+                tenant_id=tenant.id,
+                clinic_id=clinic.id,
+                permissions=clinic_perms,
+                is_active=True,
+            ))
+            await pg_sess.commit()
+
+        if is_postgres():
+            await db_session.execute(text("SET search_path TO public;"))
+            await db_session.execute(text("""
+                INSERT INTO public.admin_users
+                (id, username, hashed_password, full_name, role, tenant_id, clinic_id, permissions, is_active, created_at, updated_at)
+                VALUES (:id, :u, :p, :fn, 'CLINIC_ADMIN', :tid, :cid, CAST(:perms AS json), TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                ON CONFLICT (username) DO NOTHING;
+            """), {
+                "id": clinic_admin_id,
+                "u": raw_username,
+                "p": hashed_pwd,
+                "fn": admin_fullname,
+                "tid": tenant.id,
+                "cid": clinic.id,
+                "perms": json.dumps(clinic_perms),
+            })
+        else:
+            db_session.add(AdminUser(
+                id=clinic_admin_id,
+                username=raw_username,
+                hashed_password=hashed_pwd,
+                full_name=admin_fullname,
+                role="CLINIC_ADMIN",
+                tenant_id=tenant.id,
+                clinic_id=clinic.id,
+                permissions=clinic_perms,
+                is_active=True,
+            ))
+        await db_session.commit()
     elif is_postgres():
         # Insert clinic into tenant schema
         await db_session.execute(text(f'SET search_path TO "{schema_name}", public;'))
@@ -437,7 +523,7 @@ async def create_tenant(
         await db_session.commit()
 
     logger.info(f"Clinic Tenant '{tenant.name}' provisioned with schema '{schema_name}' and Clinic Admin '{raw_username}' by '{current_user.username}'")
-    return tenant
+    return _safe_tenant_out(tenant)
 
 
 @router.get("/tenants/{tenant_id}", response_model=TenantOut)
@@ -450,7 +536,7 @@ async def get_tenant(
     tenant = (await db_session.execute(stmt)).scalar_one_or_none()
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
-    return tenant
+    return _safe_tenant_out(tenant)
 
 
 @router.put("/tenants/{tenant_id}", response_model=TenantOut)
@@ -481,12 +567,16 @@ async def update_tenant(
             raise HTTPException(status_code=400, detail="backup_frequency must be NONE, DAILY, WEEKLY, or MONTHLY")
         tenant.backup_frequency = bf
 
-    async def _sync_tenant_clinic_profile(target_db_type: str, target_sqlite: Optional[str]) -> None:
+    async def _sync_tenant_clinic_profile(target_db_type: str, target_sqlite: Optional[str], target_pg_url: Optional[str]) -> None:
         if payload.name is None and payload.owner_phone is None:
             return
         try:
-            from app.core.database import open_tenant_session
-            async with open_tenant_session(tenant.schema_name, target_db_type, target_sqlite) as t_sess:
+            async with open_tenant_session(
+                tenant.schema_name,
+                target_db_type,
+                target_sqlite,
+                pg_connection_url=target_pg_url,
+            ) as t_sess:
                 c_row = (await t_sess.execute(select(Clinic).limit(1))).scalar_one_or_none()
                 if c_row:
                     if payload.name is not None:
@@ -497,39 +587,67 @@ async def update_tenant(
         except Exception as sync_err:
             logger.warning(f"Failed to sync clinic profile into {target_db_type} for '{tenant.schema_name}': {sync_err}")
 
+    if payload.pg_mode is not None:
+        pm = payload.pg_mode.strip().upper()
+        if pm not in ("LOCAL", "CLOUD"):
+            raise HTTPException(status_code=400, detail="pg_mode must be LOCAL or CLOUD")
+        tenant.pg_mode = pm
+
     current_db = (tenant.db_type or "POSTGRESQL").upper()
     current_sqlite = tenant.sqlite_db_path
+    current_pg_url = tenant.pg_connection_url
+
+    next_pg_url = current_pg_url
+    if payload.pg_connection_url is not None:
+        raw_pg = payload.pg_connection_url.strip()
+        if "******" not in raw_pg:
+            next_pg_url = raw_pg or None
+
     db_is_changing = False
+    target_db = current_db
     if payload.db_type is not None:
         target_db = payload.db_type.strip().upper()
         if target_db not in ("POSTGRESQL", "SQLITE"):
             raise HTTPException(status_code=400, detail="db_type must be POSTGRESQL or SQLITE")
-        db_is_changing = target_db != current_db or (
-            target_db == "SQLITE" and bool(payload.sqlite_db_path) and payload.sqlite_db_path != current_sqlite
+        db_is_changing = (
+            target_db != current_db
+            or (target_db == "SQLITE" and bool(payload.sqlite_db_path) and payload.sqlite_db_path != current_sqlite)
+            or (target_db == "POSTGRESQL" and (next_pg_url or None) != (current_pg_url or None))
         )
 
     if not db_is_changing or payload.migrate_data:
-        await _sync_tenant_clinic_profile(current_db, current_sqlite)
+        await _sync_tenant_clinic_profile(current_db, current_sqlite, current_pg_url)
 
     sync_summary = ""
-    if payload.db_type is not None and db_is_changing:
+    if db_is_changing:
         if payload.migrate_data:
             from app.services.backup_service import migrate_tenant_database
-            migrated_target, sync_counts = await migrate_tenant_database(tenant, target_db, payload.sqlite_db_path)
+            migrated_target, sync_counts = await migrate_tenant_database(
+                tenant,
+                target_db,
+                payload.sqlite_db_path,
+                target_pg_url=next_pg_url if target_db == "POSTGRESQL" else None,
+            )
             logger.info(f"Tenant '{tenant.name}' DB switched with sync -> {target_db}: {sync_counts}")
             sync_summary = f", synced={sync_counts}"
         else:
             if target_db == "SQLITE":
                 migrated_target = resolve_tenant_sqlite_path(tenant.schema_name, payload.sqlite_db_path)
                 await provision_tenant_sqlite(migrated_target)
+            elif next_pg_url:
+                await provision_tenant_pg_url(tenant.schema_name, next_pg_url)
+                migrated_target = tenant.schema_name
             else:
                 await provision_tenant_schema(tenant.schema_name)
                 migrated_target = tenant.schema_name
             sync_summary = ", sync=skipped"
         tenant.db_type = target_db
         tenant.sqlite_db_path = migrated_target if target_db == "SQLITE" else None
+        tenant.pg_connection_url = next_pg_url if target_db == "POSTGRESQL" else None
         if not payload.migrate_data:
-            await _sync_tenant_clinic_profile(target_db, tenant.sqlite_db_path)
+            await _sync_tenant_clinic_profile(target_db, tenant.sqlite_db_path, tenant.pg_connection_url)
+    elif target_db == "POSTGRESQL":
+        tenant.pg_connection_url = next_pg_url
 
     await db_session.flush()
     await db_session.commit()
@@ -542,10 +660,10 @@ async def update_tenant(
         "TENANT_UPDATED",
         "tenant",
         tenant.id,
-        f"Updated clinic '{tenant.name}' (db={tenant.db_type}, backup={tenant.backup_frequency}{sync_summary})",
+        f"Updated clinic '{tenant.name}' (db={tenant.db_type}, pg_mode={tenant.pg_mode}, backup={tenant.backup_frequency}{sync_summary})",
         tenant_id=tenant.id,
     )
-    return tenant
+    return _safe_tenant_out(tenant)
 
 
 @router.get("/tenants/{tenant_id}/db-compare")
@@ -553,6 +671,7 @@ async def compare_tenant_db_data(
     tenant_id: str,
     target_db_type: str,
     sqlite_db_path: Optional[str] = None,
+    pg_connection_url: Optional[str] = None,
     db_session: AsyncSession = Depends(get_db),
     current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
 ):
@@ -565,8 +684,12 @@ async def compare_tenant_db_data(
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
 
+    clean_pg = (pg_connection_url or "").strip() or None
+    if clean_pg and "******" in clean_pg:
+        clean_pg = tenant.pg_connection_url
+
     from app.services.backup_service import compare_tenant_databases
-    return await compare_tenant_databases(tenant, target_db, sqlite_db_path)
+    return await compare_tenant_databases(tenant, target_db, sqlite_db_path, target_pg_url=clean_pg)
 
 
 # -----------------------------------------------------------------------------
@@ -2854,3 +2977,80 @@ async def purge_webhook_events(
     await db_session.execute(text("DELETE FROM public.webhook_events;"))
     await db_session.commit()
     return {"message": "All webhook events purged successfully"}
+
+
+# -----------------------------------------------------------------------------
+# PostgreSQL Database Backup & Restore / Sync (SUPER_ADMIN Only)
+# -----------------------------------------------------------------------------
+@router.post("/db-sync/test-connection")
+async def db_sync_test_connection(
+    payload: Dict[str, Any],
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
+):
+    from app.services.pg_sync_service import test_pg_connection
+    use_default = bool(payload.get("use_default", False))
+    pg_url = (payload.get("pg_url") or "").strip() or None
+    return await test_pg_connection(raw_url=pg_url, use_default=use_default)
+
+
+@router.post("/db-sync/compare")
+async def db_sync_compare(
+    payload: Dict[str, Any],
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
+):
+    from app.services.pg_sync_service import compare_pg_databases
+    source_use_default = bool(payload.get("source_use_default", True))
+    source_url = (payload.get("source_url") or "").strip() or None
+    target_url = (payload.get("target_url") or "").strip()
+    schemas = payload.get("schemas") or None
+    if not target_url:
+        raise HTTPException(status_code=400, detail="Target PostgreSQL connection string is required.")
+    try:
+        return await compare_pg_databases(
+            source_url=source_url,
+            target_url=target_url,
+            source_use_default=source_use_default,
+            schemas=schemas,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/db-sync/execute")
+async def db_sync_execute(
+    payload: Dict[str, Any],
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
+):
+    from app.services.pg_sync_service import sync_pg_databases
+    source_use_default = bool(payload.get("source_use_default", True))
+    source_url = (payload.get("source_url") or "").strip() or None
+    target_url = (payload.get("target_url") or "").strip()
+    mode = (payload.get("mode") or "upsert").strip().lower()
+    schemas = payload.get("schemas") or None
+    if not target_url:
+        raise HTTPException(status_code=400, detail="Target PostgreSQL connection string is required.")
+    try:
+        result = await sync_pg_databases(
+            source_url=source_url,
+            target_url=target_url,
+            source_use_default=source_use_default,
+            mode=mode,
+            schemas=schemas,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    try:
+        await _record_audit_log(
+            current_user,
+            "DB_SYNC_EXECUTED",
+            "database",
+            None,
+            (
+                f"PostgreSQL sync ({result['mode']}): {result['source_masked']} -> {result['target_masked']} "
+                f"| tables={result['total_tables']}, rows={result['total_rows_copied']}, errors={result['error_count']}"
+            ),
+        )
+    except Exception:
+        pass
+    return result

@@ -16,10 +16,11 @@ import {
   Copy,
   Check,
   Save,
-  RotateCcw
+  RotateCcw,
+  Loader2
 } from 'lucide-react';
 import { z } from 'zod';
-import { getTenant, createTenant, updateTenant, compareTenantDatabase, TenantDbCompareResult } from '../api/client';
+import { getTenant, createTenant, updateTenant, compareTenantDatabase, testPgConnection, TenantDbCompareResult } from '../api/client';
 import { clearOrValidateField } from '../utils/validation';
 
 const tenantCreateSchema = z.object({
@@ -95,8 +96,13 @@ export const TenantForm: React.FC = () => {
   const [ownerEmail, setOwnerEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('clinic123');
   const [status, setStatus] = useState<'ACTIVE' | 'SUSPENDED'>('ACTIVE');
-  const [dbType, setDbType] = useState<'POSTGRESQL' | 'SQLITE'>('POSTGRESQL');
-  const [originalDbType, setOriginalDbType] = useState<'POSTGRESQL' | 'SQLITE'>('POSTGRESQL');
+  const [dbType, setDbType] = useState<'POSTGRESQL' | 'SQLITE'>('SQLITE');
+  const [originalDbType, setOriginalDbType] = useState<'POSTGRESQL' | 'SQLITE'>('SQLITE');
+  const [pgMode, setPgMode] = useState<'LOCAL' | 'CLOUD'>('LOCAL');
+  const [pgConnectionUrl, setPgConnectionUrl] = useState('');
+  const [originalPgConnectionUrl, setOriginalPgConnectionUrl] = useState('');
+  const [testingPg, setTestingPg] = useState(false);
+  const [pgTestResult, setPgTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [sqliteDbPath, setSqliteDbPath] = useState('');
   const [backupFrequency, setBackupFrequency] = useState<'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY'>('NONE');
 
@@ -129,9 +135,12 @@ export const TenantForm: React.FC = () => {
           setOwnerPhone(data.owner_phone || '');
           setOwnerEmail(data.owner_email || '');
           setStatus((data.status as 'ACTIVE' | 'SUSPENDED') || 'ACTIVE');
-          const loadedDb = (data.db_type as 'POSTGRESQL' | 'SQLITE') || 'POSTGRESQL';
+          const loadedDb = (data.db_type as 'POSTGRESQL' | 'SQLITE') || 'SQLITE';
           setDbType(loadedDb);
           setOriginalDbType(loadedDb);
+          setPgMode((data.pg_mode as 'LOCAL' | 'CLOUD') || 'LOCAL');
+          setPgConnectionUrl(data.pg_connection_url || '');
+          setOriginalPgConnectionUrl(data.pg_connection_url || '');
           setSqliteDbPath(data.sqlite_db_path || '');
           setBackupFrequency((data.backup_frequency as 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY') || 'NONE');
         } catch (err: any) {
@@ -200,7 +209,12 @@ export const TenantForm: React.FC = () => {
       return;
     }
 
-    if (isEditMode && id && dbType !== originalDbType) {
+    const pgUrlChanged =
+      dbType === 'POSTGRESQL' &&
+      pgConnectionUrl.trim() !== originalPgConnectionUrl &&
+      !pgConnectionUrl.includes('******');
+
+    if (isEditMode && id && (dbType !== originalDbType || pgUrlChanged)) {
       setPendingFormData(formData);
       setCompareResult(null);
       setCompareError('');
@@ -210,7 +224,8 @@ export const TenantForm: React.FC = () => {
         const cmp = await compareTenantDatabase(
           id,
           dbType,
-          dbType === 'SQLITE' ? (sqliteDbPath.trim() || undefined) : undefined
+          dbType === 'SQLITE' ? (sqliteDbPath.trim() || undefined) : undefined,
+          dbType === 'POSTGRESQL' ? (pgConnectionUrl.trim() || undefined) : undefined
         );
         setCompareResult(cmp);
       } catch (err: any) {
@@ -222,6 +237,31 @@ export const TenantForm: React.FC = () => {
     }
 
     await executeSave(formData, false);
+  };
+
+  const handleTestPgConnection = async () => {
+    const trimmed = pgConnectionUrl.trim();
+    if (!trimmed) {
+      setPgTestResult({ ok: false, message: 'Enter a PostgreSQL connection string to test.' });
+      return;
+    }
+    if (trimmed.includes('******')) {
+      setPgTestResult({ ok: false, message: 'Re-enter the full connection string (with password) to test.' });
+      return;
+    }
+    setTestingPg(true);
+    setPgTestResult(null);
+    try {
+      const res = await testPgConnection(trimmed);
+      setPgTestResult({ ok: res.ok, message: res.message });
+    } catch (err: any) {
+      setPgTestResult({
+        ok: false,
+        message: err.response?.data?.detail || 'Connection test failed.',
+      });
+    } finally {
+      setTestingPg(false);
+    }
   };
 
   const executeSave = async (formData: any, shouldMigrateData: boolean) => {
@@ -237,6 +277,8 @@ export const TenantForm: React.FC = () => {
           owner_email: formData.owner_email,
           status: formData.status,
           db_type: dbType,
+          pg_mode: dbType === 'POSTGRESQL' ? pgMode : undefined,
+          pg_connection_url: dbType === 'POSTGRESQL' ? pgConnectionUrl.trim() : undefined,
           sqlite_db_path: dbType === 'SQLITE' ? (sqliteDbPath.trim() || undefined) : undefined,
           migrate_data: shouldMigrateData,
           backup_frequency: backupFrequency,
@@ -253,6 +295,8 @@ export const TenantForm: React.FC = () => {
           admin_password: formData.admin_password,
           status: formData.status,
           db_type: dbType,
+          pg_mode: dbType === 'POSTGRESQL' ? pgMode : undefined,
+          pg_connection_url: dbType === 'POSTGRESQL' ? (pgConnectionUrl.trim() || undefined) : undefined,
           sqlite_db_path: dbType === 'SQLITE' ? (sqliteDbPath.trim() || undefined) : undefined,
           backup_frequency: backupFrequency,
         });
@@ -524,10 +568,24 @@ export const TenantForm: React.FC = () => {
                   onChange={(e) => setDbType(e.target.value as 'POSTGRESQL' | 'SQLITE')}
                   className="ui-input"
                 >
-                  <option value="POSTGRESQL">PostgreSQL (Cloud Schema)</option>
-                  <option value="SQLITE">SQLite (Local File)</option>
+                  <option value="SQLITE">Local Database (SQLite - Default)</option>
+                  <option value="POSTGRESQL">PostgreSQL (Local / Cloud)</option>
                 </select>
               </div>
+
+              {dbType === 'POSTGRESQL' && (
+                <div>
+                  <label className="ui-label">PostgreSQL Hosting</label>
+                  <select
+                    value={pgMode}
+                    onChange={(e) => setPgMode(e.target.value as 'LOCAL' | 'CLOUD')}
+                    className="ui-input"
+                  >
+                    <option value="LOCAL">Local PostgreSQL</option>
+                    <option value="CLOUD">Cloud PostgreSQL (Neon / RDS / etc.)</option>
+                  </select>
+                </div>
+              )}
 
               {dbType === 'SQLITE' && (
                 <div>
@@ -557,12 +615,73 @@ export const TenantForm: React.FC = () => {
               </div>
             </div>
 
-            {isEditMode && dbType !== originalDbType && (
+            {dbType === 'POSTGRESQL' && (
+              <div className="space-y-1.5">
+                <label className="ui-label">
+                  PostgreSQL Connection String (Optional — leave blank to use default server `.env`)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={pgConnectionUrl}
+                    onChange={(e) => {
+                      setPgConnectionUrl(e.target.value);
+                      setPgTestResult(null);
+                    }}
+                    placeholder={
+                      pgMode === 'CLOUD'
+                        ? 'postgresql://user:password@ep-xxx.neon.tech/neondb?sslmode=require'
+                        : 'postgresql://postgres:password@localhost:5432/clinic_db'
+                    }
+                    className="ui-input font-mono text-xs flex-1"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleTestPgConnection}
+                    disabled={testingPg}
+                    className="h-9 px-3 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
+                  >
+                    {testingPg ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Testing...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Database className="w-3.5 h-3.5" />
+                        <span>Test Connection</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                {pgTestResult && (
+                  <p
+                    className={`text-xs font-medium flex items-center gap-1.5 ${
+                      pgTestResult.ok ? 'text-emerald-700' : 'text-rose-600'
+                    }`}
+                  >
+                    {pgTestResult.ok ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{pgTestResult.message}</span>
+                  </p>
+                )}
+              </div>
+            )}
+
+            {isEditMode &&
+              (dbType !== originalDbType ||
+                (dbType === 'POSTGRESQL' &&
+                  pgConnectionUrl.trim() !== originalPgConnectionUrl &&
+                  !pgConnectionUrl.includes('******'))) && (
               <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-900">
                 <Database className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
                 <div>
                   <span className="font-bold block">
-                    Database change pending ({originalDbType} &rarr; {dbType})
+                    Database change pending ({originalDbType} &rarr; {dbType}
+                    {dbType === 'POSTGRESQL' ? ` • ${pgMode}` : ''})
                   </span>
                   <span className="text-[11px] text-amber-800">
                     When you click Save Changes, you can choose to either <strong>Switch &amp; Sync Data</strong> (copy &amp; update all Clinics, Doctors, Patients, Appointments, and Users) or <strong>Switch Without Sync</strong>.
