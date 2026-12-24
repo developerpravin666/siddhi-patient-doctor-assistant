@@ -3065,6 +3065,131 @@ async def purge_webhook_events(
     return {"message": "All webhook events purged successfully"}
 
 
+async def _retry_single_webhook_event(event: WebhookEvent, db_session: AsyncSession) -> Dict[str, Any]:
+    """Retries a single failed webhook event (1-hr reminders or inbound message events)."""
+    payload = event.raw_payload or {}
+    if event.event_type == "reminder_1hr" or (payload.get("appointment_id") and payload.get("tenant_schema")):
+        appt_id = payload.get("appointment_id") or event.message_id
+        tenant_schema = payload.get("tenant_schema") or "public"
+        mobile = payload.get("mobile_number") or event.sender_phone or ""
+        patient_name = payload.get("patient_name") or "Patient"
+        doctor_name = payload.get("doctor_name") or "Doctor"
+        time_slot = payload.get("time_slot") or ""
+        clinic_address = payload.get("clinic_address") or ""
+
+        if not mobile:
+            event.error_message = "Missing recipient mobile number in event payload."
+            await db_session.commit()
+            return {"ok": False, "id": event.id, "message": event.error_message}
+
+        own_phone_id = None
+        own_token = None
+        try:
+            async with open_session_for_schema(tenant_schema) as t_sess:
+                c_obj = (await t_sess.execute(select(Clinic).limit(1))).scalar_one_or_none()
+                if c_obj:
+                    own_phone_id = (c_obj.whatsapp_phone_number_id or "").strip() or None
+                    own_token = (c_obj.whatsapp_access_token or "").strip() or None
+        except Exception as ex:
+            logger.warning(f"Could not load clinic credentials for retry ({tenant_schema}): {ex}")
+
+        if not own_phone_id or not own_token:
+            event.error_message = f"Clinic schema '{tenant_schema}' is missing its own WhatsApp Phone Number ID or Access Token."
+            await db_session.commit()
+            return {"ok": False, "id": event.id, "message": event.error_message}
+
+        from app.services.whatsapp_service import WhatsAppService
+        wa_svc = WhatsAppService(phone_number_id=own_phone_id, access_token=own_token)
+        ok = await wa_svc.send_template_reminder(
+            recipient_phone=mobile,
+            patient_name=patient_name,
+            doctor_name=doctor_name,
+            time_slot=time_slot,
+            clinic_address=clinic_address,
+            custom_phone_number_id=own_phone_id,
+            custom_access_token=own_token,
+        )
+        if ok:
+            event.status = "PROCESSED"
+            event.error_message = None
+            await db_session.commit()
+            if appt_id:
+                try:
+                    from app.services.database_service import db as db_svc
+                    await db_svc.mark_reminder_sent(appt_id, tenant_schema=tenant_schema)
+                except Exception:
+                    pass
+            return {"ok": True, "id": event.id, "message": "1-hour reminder resent successfully!"}
+
+        event.status = "FAILED"
+        event.error_message = wa_svc.last_error or "Failed to resend 1-hour reminder."
+        await db_session.commit()
+        return {"ok": False, "id": event.id, "message": event.error_message}
+
+    # Fallback: retry inbound text/interactive webhook event via orchestration pipeline
+    if event.sender_phone and event.message_body:
+        try:
+            from app.api.v1.webhook import resolve_webhook_tenant_schema
+            from app.services.orchestration_service import orchestration_pipeline
+            sch = await resolve_webhook_tenant_schema(event.recipient_phone_id)
+            await orchestration_pipeline.process_user_message(
+                phone_number=event.sender_phone,
+                message_text=event.message_body,
+                send_whatsapp_reply=True,
+                recipient_phone_number_id=event.recipient_phone_id,
+                tenant_schema=sch,
+            )
+            event.status = "PROCESSED"
+            event.error_message = None
+            await db_session.commit()
+            return {"ok": True, "id": event.id, "message": "Webhook event reprocessed successfully."}
+        except Exception as ex:
+            event.error_message = str(ex)
+            await db_session.commit()
+            return {"ok": False, "id": event.id, "message": str(ex)}
+
+    return {"ok": False, "id": event.id, "message": "Event does not contain retryable reminder or message data."}
+
+
+@router.post("/webhook-events/retry-failed")
+async def retry_all_failed_webhook_events(
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    events = (
+        await db_session.execute(
+            select(WebhookEvent).where(WebhookEvent.status == "FAILED").order_by(WebhookEvent.created_at.asc())
+        )
+    ).scalars().all()
+    results = []
+    succeeded = 0
+    failed = 0
+    for ev in events:
+        res = await _retry_single_webhook_event(ev, db_session)
+        results.append(res)
+        if res["ok"]:
+            succeeded += 1
+        else:
+            failed += 1
+    return {"total": len(events), "succeeded": succeeded, "failed": failed, "results": results}
+
+
+@router.post("/webhook-events/{event_id}/retry")
+async def retry_webhook_event(
+    event_id: str,
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
+):
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    event = (await db_session.execute(select(WebhookEvent).where(WebhookEvent.id == event_id))).scalar_one_or_none()
+    if not event:
+        raise HTTPException(status_code=404, detail="Webhook event not found")
+    return await _retry_single_webhook_event(event, db_session)
+
+
 # -----------------------------------------------------------------------------
 # PostgreSQL Database Backup & Restore / Sync (SUPER_ADMIN Only)
 # -----------------------------------------------------------------------------

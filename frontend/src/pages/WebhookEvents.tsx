@@ -15,10 +15,17 @@ import {
   ShieldAlert,
   Bot,
   Inbox,
-  Radio
+  Radio,
+  RotateCcw
 } from 'lucide-react';
 import { WebhookEvent } from '../types';
-import { getWebhookEvents, deleteWebhookEvent, purgeWebhookEvents } from '../api/client';
+import {
+  getWebhookEvents,
+  deleteWebhookEvent,
+  purgeWebhookEvents,
+  retryWebhookEvent,
+  retryAllFailedWebhookEvents,
+} from '../api/client';
 import { DataTable, ColumnDef } from '../components/DataTable';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { useConfirm } from '../context/ConfirmationContext';
@@ -37,6 +44,7 @@ const EVENT_TYPE_OPTIONS = [
   { value: '', label: 'All Event Types' },
   { value: 'message_text', label: 'Text Messages (message_text)' },
   { value: 'message_interactive', label: 'Interactive Replies (buttons/lists)' },
+  { value: 'reminder_1hr', label: '1-Hour Reminders (reminder_1hr)' },
   { value: 'status_delivered', label: 'Delivered Receipts (status_delivered)' },
   { value: 'status_read', label: 'Read Receipts (status_read)' },
   { value: 'status_sent', label: 'Sent Receipts (status_sent)' },
@@ -65,6 +73,8 @@ export const WebhookEvents: React.FC = () => {
   // Payload Modal State
   const [selectedEvent, setSelectedEvent] = useState<WebhookEvent | null>(null);
   const [copiedPayload, setCopiedPayload] = useState<boolean>(false);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [retryingAll, setRetryingAll] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   const showToast = (text: string, type: 'success' | 'error' = 'success') => {
@@ -131,6 +141,39 @@ export const WebhookEvents: React.FC = () => {
     setEventTypeFilter(val);
     setPage(1);
     fetchEvents({ eventType: val, page: 1 });
+  };
+
+  const handleRetryEvent = async (event: WebhookEvent) => {
+    try {
+      setRetryingId(event.id);
+      const res = await retryWebhookEvent(event.id);
+      showToast(res.message, res.ok ? 'success' : 'error');
+      fetchEvents();
+    } catch (err: any) {
+      showToast(err.response?.data?.detail || 'Failed to retry webhook event', 'error');
+    } finally {
+      setRetryingId(null);
+    }
+  };
+
+  const handleRetryAllFailed = async () => {
+    try {
+      setRetryingAll(true);
+      const res = await retryAllFailedWebhookEvents();
+      if (res.total === 0) {
+        showToast('No failed webhook events to retry.');
+      } else {
+        showToast(
+          `Retried ${res.total} failed event(s): ${res.succeeded} succeeded, ${res.failed} failed.`,
+          res.failed === 0 ? 'success' : 'error'
+        );
+      }
+      fetchEvents();
+    } catch (err: any) {
+      showToast(err.response?.data?.detail || 'Failed to retry failed events', 'error');
+    } finally {
+      setRetryingAll(false);
+    }
   };
 
   const handleDelete = async (event: WebhookEvent) => {
@@ -325,11 +368,14 @@ export const WebhookEvents: React.FC = () => {
             <p className="text-xs text-slate-700 line-clamp-2 leading-relaxed" title={e.message_body}>
               {e.message_body}
             </p>
-          ) : e.error_message ? (
-            <p className="text-xs text-rose-600 font-medium line-clamp-1">{e.error_message}</p>
-          ) : (
+          ) : null}
+          {e.error_message ? (
+            <p className="text-[11px] text-rose-600 font-medium line-clamp-2 mt-0.5" title={e.error_message}>
+              Error: {e.error_message}
+            </p>
+          ) : !e.message_body ? (
             <span className="text-xs text-slate-400 italic">No text content in event</span>
-          )}
+          ) : null}
           {e.message_id && (
             <p className="text-[10px] text-slate-400 font-mono mt-0.5 truncate" title={e.message_id}>
               wamid: {e.message_id}
@@ -350,9 +396,20 @@ export const WebhookEvents: React.FC = () => {
       key: 'actions',
       header: 'Actions',
       align: 'right',
-      width: '110px',
+      width: '140px',
       render: (e) => (
         <div className="flex items-center justify-end gap-1.5">
+          {e.status === 'FAILED' && (
+            <button
+              type="button"
+              onClick={() => handleRetryEvent(e)}
+              disabled={retryingId === e.id || retryingAll}
+              className="p-1.5 text-emerald-600 hover:text-emerald-900 hover:bg-emerald-50 rounded-lg transition disabled:opacity-50"
+              title="Retry Failed Event"
+            >
+              <RotateCcw className={`w-4 h-4 ${retryingId === e.id ? 'animate-spin' : ''}`} />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setSelectedEvent(e)}
@@ -372,7 +429,7 @@ export const WebhookEvents: React.FC = () => {
         </div>
       )
     }
-  ], []);
+  ], [retryingId, retryingAll]);
 
   return (
     <div className="space-y-6">
@@ -413,7 +470,30 @@ export const WebhookEvents: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => handleStatusFilterChange(statusFilter === 'FAILED' ? '' : 'FAILED')}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+              statusFilter === 'FAILED'
+                ? 'bg-rose-600 text-white border-rose-600'
+                : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+            }`}
+          >
+            <AlertCircle className="w-3.5 h-3.5" />
+            {statusFilter === 'FAILED' ? 'Showing Failed' : 'Failed Only'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRetryAllFailed}
+            disabled={loading || retryingAll}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl text-xs font-bold border border-emerald-200 transition disabled:opacity-40"
+          >
+            <RotateCcw className={`w-3.5 h-3.5 ${retryingAll ? 'animate-spin' : ''}`} />
+            {retryingAll ? 'Retrying...' : 'Retry All Failed'}
+          </button>
+
           <button
             type="button"
             onClick={() => fetchEvents()}

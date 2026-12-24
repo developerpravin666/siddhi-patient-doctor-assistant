@@ -747,6 +747,23 @@ export const purgeWebhookEvents = async (): Promise<void> => {
   await api.delete('/api/v1/admin/webhook-events');
 };
 
+export const retryWebhookEvent = async (
+  id: string
+): Promise<{ ok: boolean; id: string; message: string }> => {
+  const res = await api.post(`/api/v1/admin/webhook-events/${id}/retry`);
+  return res.data;
+};
+
+export const retryAllFailedWebhookEvents = async (): Promise<{
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: { ok: boolean; id: string; message: string }[];
+}> => {
+  const res = await api.post('/api/v1/admin/webhook-events/retry-failed');
+  return res.data;
+};
+
 // -----------------------------------------------------------------------------
 // Subscriptions API (SUPER_ADMIN Only)
 // -----------------------------------------------------------------------------

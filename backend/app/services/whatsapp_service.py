@@ -15,6 +15,16 @@ class WhatsAppService:
             tok = tok[7:].strip()
         return "".join(tok.split())
 
+    @staticmethod
+    def _normalize_whatsapp_phone(recipient_phone: str) -> str:
+        """Normalizes recipient phone to digits with country code (defaults 10-digit Indian numbers to 91...)."""
+        digits = "".join(filter(str.isdigit, recipient_phone or ""))
+        if len(digits) == 11 and digits.startswith("0"):
+            digits = digits[1:]
+        if len(digits) == 10:
+            digits = f"91{digits}"
+        return digits
+
     def __init__(self, phone_number_id: Optional[str] = None, access_token: Optional[str] = None):
         explicit = phone_number_id is not None or access_token is not None
         if explicit:
@@ -57,7 +67,7 @@ class WhatsAppService:
         """
         self.last_error = None
         # Clean recipient phone number (remove spaces, plus, hyphens)
-        clean_phone = "".join(filter(str.isdigit, recipient_phone))
+        clean_phone = self._normalize_whatsapp_phone(recipient_phone)
         masked = mask_phone_number(clean_phone)
         logger.info(f"Sending WhatsApp message to {masked}:\n{text}")
 
@@ -137,7 +147,7 @@ class WhatsAppService:
         Parameters: {{1}}=Patient Name, {{2}}=Doctor Name, {{3}}=Time Slot, {{4}}=Clinic Address
         Falls back to formatted text message if template is not approved or fails.
         """
-        clean_phone = "".join(filter(str.isdigit, recipient_phone))
+        clean_phone = self._normalize_whatsapp_phone(recipient_phone)
         masked = mask_phone_number(clean_phone)
         logger.info(f"Sending appointment_reminder_1hr template to {masked}")
 
@@ -226,7 +236,7 @@ class WhatsAppService:
         Unlike free-form text messages, approved templates bypass Meta's 24-hour customer window rule!
         """
         self.last_error = None
-        clean_phone = "".join(filter(str.isdigit, recipient_phone))
+        clean_phone = self._normalize_whatsapp_phone(recipient_phone)
         masked = mask_phone_number(clean_phone)
         logger.info(f"Sending Meta pre-approved 'hello_world' template to {masked}")
 
