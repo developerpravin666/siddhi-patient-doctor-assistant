@@ -120,12 +120,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="ui-label mb-0">Password</label>
-              <Link
-                to="/forgot-password"
-                className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 hover:underline"
-              >
-                Forgot password?
-              </Link>
             </div>
             <div className="relative">
               <Lock className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -169,6 +163,13 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
               </>
             )}
           </button>
+
+          <Link
+            to="/forgot-password"
+            className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 hover:underline justify-end flex"
+          >
+            Forgot password?
+          </Link>
         </form>
 
         <div className="text-center space-y-2 pt-1 border-t border-slate-100">
