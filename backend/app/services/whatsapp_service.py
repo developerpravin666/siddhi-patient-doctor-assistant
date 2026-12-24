@@ -8,9 +8,22 @@ logger = logging.getLogger("whatsapp_service")
 
 
 class WhatsAppService:
+    @staticmethod
+    def _clean_token(raw_token: Optional[str]) -> str:
+        tok = (raw_token or "").strip().strip('"').strip("'")
+        if tok.lower().startswith("bearer "):
+            tok = tok[7:].strip()
+        return "".join(tok.split())
+
     def __init__(self, phone_number_id: Optional[str] = None, access_token: Optional[str] = None):
-        self.phone_number_id = (phone_number_id or settings.WHATSAPP_PHONE_NUMBER_ID or "").strip()
-        self.access_token = (access_token or settings.WHATSAPP_ACCESS_TOKEN or "").strip()
+        explicit = phone_number_id is not None or access_token is not None
+        if explicit:
+            # Never mix one clinic's Phone Number ID with another/global .env Access Token
+            self.phone_number_id = (phone_number_id or "").strip()
+            self.access_token = self._clean_token(access_token)
+        else:
+            self.phone_number_id = (settings.WHATSAPP_PHONE_NUMBER_ID or "").strip()
+            self.access_token = self._clean_token(settings.WHATSAPP_ACCESS_TOKEN)
         self.api_version = settings.WHATSAPP_API_VERSION or "v21.0"
         self.last_error: Optional[str] = None
         self._setup_client()
@@ -48,8 +61,8 @@ class WhatsAppService:
         masked = mask_phone_number(clean_phone)
         logger.info(f"Sending WhatsApp message to {masked}:\n{text}")
 
-        pid = custom_phone_number_id or self.phone_number_id
-        tok = custom_access_token or self.access_token
+        pid = (custom_phone_number_id.strip() if custom_phone_number_id else self.phone_number_id)
+        tok = (self._clean_token(custom_access_token) if custom_access_token else self.access_token)
         base_url = f"https://graph.facebook.com/{self.api_version}/{pid}" if pid else self.base_url
         headers = {
             "Authorization": f"Bearer {tok}",
@@ -128,8 +141,8 @@ class WhatsAppService:
         masked = mask_phone_number(clean_phone)
         logger.info(f"Sending appointment_reminder_1hr template to {masked}")
 
-        pid = custom_phone_number_id or self.phone_number_id
-        tok = custom_access_token or self.access_token
+        pid = (custom_phone_number_id.strip() if custom_phone_number_id else self.phone_number_id)
+        tok = (self._clean_token(custom_access_token) if custom_access_token else self.access_token)
         base_url = f"https://graph.facebook.com/{self.api_version}/{pid}" if pid else self.base_url
         headers = {
             "Authorization": f"Bearer {tok}",
@@ -217,8 +230,8 @@ class WhatsAppService:
         masked = mask_phone_number(clean_phone)
         logger.info(f"Sending Meta pre-approved 'hello_world' template to {masked}")
 
-        pid = custom_phone_number_id or self.phone_number_id
-        tok = custom_access_token or self.access_token
+        pid = (custom_phone_number_id.strip() if custom_phone_number_id else self.phone_number_id)
+        tok = (self._clean_token(custom_access_token) if custom_access_token else self.access_token)
         base_url = f"https://graph.facebook.com/{self.api_version}/{pid}" if pid else self.base_url
         headers = {
             "Authorization": f"Bearer {tok}",

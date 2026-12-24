@@ -265,6 +265,8 @@ export interface Specialization {
 }
 
 export interface WhatsAppConfig {
+  tenant_id?: string | null;
+  schema_name?: string | null;
   clinic_id: string;
   clinic_name: string;
   whatsapp_phone_number_id?: string | null;
@@ -279,6 +281,7 @@ export interface WhatsAppConfig {
     enable_ai_bot?: boolean;
   } | null;
   is_live: boolean;
+  using_custom_credentials?: boolean;
 }
 
 export interface DashboardStats {

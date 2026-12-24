@@ -271,6 +271,7 @@ async def provision_tenant_schema(schema_name: str, eng=None) -> str:
         schema_migrations = [
             f'CREATE TABLE IF NOT EXISTS "{safe_schema}".admin_users (id VARCHAR(36) PRIMARY KEY, username VARCHAR(50) UNIQUE NOT NULL, hashed_password VARCHAR(255) NOT NULL, full_name VARCHAR(100) NOT NULL, role VARCHAR(30) NOT NULL, tenant_id VARCHAR(36), clinic_id VARCHAR(36), permissions JSON, is_active BOOLEAN DEFAULT TRUE, created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP);',
             f'ALTER TABLE "{safe_schema}".clinics ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(36);',
+            f'ALTER TABLE "{safe_schema}".clinics ADD COLUMN IF NOT EXISTS whatsapp_phone_number_id VARCHAR(50);',
             f'ALTER TABLE "{safe_schema}".clinics ADD COLUMN IF NOT EXISTS whatsapp_business_account_id VARCHAR(50);',
             f'ALTER TABLE "{safe_schema}".clinics ADD COLUMN IF NOT EXISTS whatsapp_access_token TEXT;',
             f'ALTER TABLE "{safe_schema}".clinics ADD COLUMN IF NOT EXISTS whatsapp_verify_token VARCHAR(100);',
@@ -396,8 +397,10 @@ async def open_tenant_session(
     """
     if (db_type or "POSTGRESQL").upper() == "SQLITE":
         target_path = resolve_tenant_sqlite_path(schema_name, sqlite_db_path)
-        await provision_tenant_sqlite(target_path)
-        maker = get_sqlite_session_maker(target_path)
+        abs_path = os.path.abspath(target_path)
+        if abs_path not in _sqlite_session_makers:
+            await provision_tenant_sqlite(abs_path)
+        maker = get_sqlite_session_maker(abs_path)
         async with maker() as session:
             try:
                 yield session
@@ -708,6 +711,11 @@ async def init_db():
                             f'ALTER TABLE "{s_name}".doctors ADD COLUMN IF NOT EXISTS consultation_fee INTEGER;',
                             f'ALTER TABLE "{s_name}".doctors ADD COLUMN IF NOT EXISTS show_fee_to_patient BOOLEAN DEFAULT TRUE;',
                             f'ALTER TABLE "{s_name}".clinics ALTER COLUMN consultation_hours TYPE TEXT;',
+                            f'ALTER TABLE "{s_name}".clinics ADD COLUMN IF NOT EXISTS whatsapp_phone_number_id VARCHAR(50);',
+                            f'ALTER TABLE "{s_name}".clinics ADD COLUMN IF NOT EXISTS whatsapp_business_account_id VARCHAR(50);',
+                            f'ALTER TABLE "{s_name}".clinics ADD COLUMN IF NOT EXISTS whatsapp_access_token TEXT;',
+                            f'ALTER TABLE "{s_name}".clinics ADD COLUMN IF NOT EXISTS whatsapp_verify_token VARCHAR(100);',
+                            f'ALTER TABLE "{s_name}".clinics ADD COLUMN IF NOT EXISTS bot_config JSON;',
                             f'ALTER TABLE "{s_name}".appointments ADD COLUMN IF NOT EXISTS notes TEXT;',
                             f'ALTER TABLE "{s_name}".appointments ADD COLUMN IF NOT EXISTS token_number INTEGER;',
                             f'ALTER TABLE "{s_name}".appointments ADD COLUMN IF NOT EXISTS booking_id VARCHAR(64);',

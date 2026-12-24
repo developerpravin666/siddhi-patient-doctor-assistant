@@ -105,35 +105,41 @@ async def save_webhook_event_record(
 async def resolve_webhook_tenant_schema(recipient_phone_id: Optional[str]) -> str:
     """
     Resolves the target tenant schema for incoming webhook messages.
-    Searches active clinics matching the incoming phone_number_id, or defaults to the active tenant schema.
+    Searches all active tenants (PostgreSQL schemas, custom PG URLs, and SQLite DBs)
+    matching the incoming phone_number_id, or falls back to the first active tenant schema.
     """
+    from app.core.database import open_session_for_schema
+
+    schemas: list[str] = []
     try:
         async with AsyncSessionLocal() as session:
             if is_postgres():
                 await session.execute(text('SET search_path TO public;'))
-                stmt = select(Tenant.schema_name).where(Tenant.status == "ACTIVE")
-                res = await session.execute(stmt)
-                schemas = [r[0] for r in res.fetchall() if r[0]]
-
-                if recipient_phone_id:
-                    for sch in schemas:
-                        safe_sch = sanitize_schema_name(sch)
-                        await session.execute(text(f'SET search_path TO "{safe_sch}", public;'))
-                        c_res = await session.execute(
-                            select(Clinic).where(Clinic.whatsapp_phone_number_id == recipient_phone_id)
-                        )
-                        if c_res.scalar_one_or_none():
-                            return safe_sch
-
-                if schemas:
-                    return sanitize_schema_name(schemas[0])
-
-                return "public"
-            else:
-                return "public"
+            stmt = select(Tenant.schema_name).where(Tenant.status == "ACTIVE").order_by(Tenant.created_at.asc())
+            res = await session.execute(stmt)
+            schemas = [sanitize_schema_name(r[0]) for r in res.fetchall() if r[0]]
     except Exception as e:
-        logger.warning(f"Error resolving tenant schema for webhook message: {e}")
+        logger.warning(f"Error loading active tenants for webhook routing: {e}")
         return "public"
+
+    if recipient_phone_id:
+        clean_pid = recipient_phone_id.strip()
+        for safe_sch in schemas:
+            try:
+                async with open_session_for_schema(safe_sch) as t_sess:
+                    c_res = await t_sess.execute(
+                        select(Clinic.id).where(Clinic.whatsapp_phone_number_id == clean_pid).limit(1)
+                    )
+                    if c_res.scalar_one_or_none():
+                        logger.info(f"Webhook matched phone_number_id={clean_pid} to tenant schema '{safe_sch}'")
+                        return safe_sch
+            except Exception as ex:
+                logger.debug(f"Skipping tenant schema '{safe_sch}' during webhook lookup: {ex}")
+                continue
+
+    if schemas:
+        return schemas[0]
+    return "public"
 
 
 @router.post("/webhook", dependencies=[Depends(webhook_rate_limiter)])

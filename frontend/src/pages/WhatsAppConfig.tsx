@@ -15,11 +15,20 @@ import {
   Radio,
   Sparkles,
   Eye,
-  EyeOff
+  EyeOff,
+  Building2
 } from 'lucide-react';
 import { useOutletContext } from 'react-router-dom';
-import { WhatsAppConfig, Doctor, AdminUser, UserRole, AppContextType } from '../types';
-import { getWhatsAppConfig, updateWhatsAppConfig, testWhatsAppConnection, subscribeWabaWebhook, getDoctors } from '../api/client';
+import { WhatsAppConfig, Doctor, AdminUser, UserRole, AppContextType, Tenant } from '../types';
+import {
+  getWhatsAppConfig,
+  updateWhatsAppConfig,
+  testWhatsAppConnection,
+  subscribeWabaWebhook,
+  getDoctors,
+  getTenants,
+  getActiveTenantId,
+} from '../api/client';
 import { whatsappConfigSchema, validateForm, clearOrValidateField } from '../utils/validation';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { getWebhookCallbackUrl } from '../config';
@@ -36,6 +45,11 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
   const [doctorsList, setDoctorsList] = useState<Doctor[]>(props.doctors || []);
   const doctors = props.doctors || (doctorsList.length > 0 ? doctorsList : outlet?.doctors || []);
   const userRole = props.userRole || outlet?.userRole || 'CLINIC_ADMIN';
+  const isSuperAdmin = userRole === 'SUPER_ADMIN';
+
+  const [tenants, setTenants] = useState<Tenant[]>([]);
+  const [selectedTenantId, setSelectedTenantId] = useState<string>('');
+  const [tenantsLoaded, setTenantsLoaded] = useState(!isSuperAdmin);
 
   const [config, setConfig] = useState<WhatsAppConfig | null>(null);
   const [loading, setLoading] = useState(true);
@@ -81,12 +95,42 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
     setTimeout(() => setToastMessage(null), 4000);
   };
 
+  // Load clinics/tenants list for Super Admin selector
   useEffect(() => {
+    if (!isSuperAdmin) return;
+    let mounted = true;
+    getTenants({ page_size: 100 })
+      .then((data) => {
+        if (!mounted) return;
+        const list = Array.isArray(data) ? data : (data as any).items || [];
+        setTenants(list);
+        const activeId = getActiveTenantId();
+        if (activeId && list.some((t: Tenant) => t.id === activeId)) {
+          setSelectedTenantId(activeId);
+        } else if (list.length > 0) {
+          setSelectedTenantId(list[0].id);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (mounted) setTenantsLoaded(true);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [isSuperAdmin]);
+
+  useEffect(() => {
+    if (isSuperAdmin && !tenantsLoaded) return;
+    if (isSuperAdmin && tenants.length > 0 && !selectedTenantId) return;
+
     const fetchConfig = async () => {
       try {
         setLoading(true);
+        setTestResult(null);
+        setFormErrors({});
         const [data, doctorsData] = await Promise.all([
-          getWhatsAppConfig(),
+          getWhatsAppConfig(isSuperAdmin && selectedTenantId ? selectedTenantId : undefined),
           props.doctors ? Promise.resolve(props.doctors) : getDoctors().catch(() => [])
         ]);
         setConfig(data);
@@ -98,21 +142,22 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
         setAccessToken(data.whatsapp_access_token || '');
         setVerifyToken(data.whatsapp_verify_token || 'siddhi_patient_assistant_verify_token_secure_2026');
 
-        if (data.bot_config) {
-          setEnableDoctorSelection(data.bot_config.enable_doctor_selection !== false);
-          setDefaultDoctorId(data.bot_config.default_doctor_id || '');
-          if (data.bot_config.welcome_message) setWelcomeMessage(data.bot_config.welcome_message);
-          if (data.bot_config.reminder_lead_time_minutes) setReminderMinutes(data.bot_config.reminder_lead_time_minutes);
-          setEnableAiBot(data.bot_config.enable_ai_bot !== false);
-        }
+        setEnableDoctorSelection(data.bot_config?.enable_doctor_selection !== false);
+        setDefaultDoctorId(data.bot_config?.default_doctor_id || '');
+        setWelcomeMessage(
+          data.bot_config?.welcome_message ||
+            `Hello! 👋 Welcome to *${data.clinic_name || 'our clinic'}*. Please choose your doctor and preferred consultation slot.`
+        );
+        setReminderMinutes(data.bot_config?.reminder_lead_time_minutes || 60);
+        setEnableAiBot(data.bot_config?.enable_ai_bot !== false);
       } catch (err: any) {
-        showToast('Could not load WhatsApp settings. Using default configurations.', 'error');
+        showToast(err.response?.data?.detail || 'Could not load WhatsApp settings.', 'error');
       } finally {
         setLoading(false);
       }
     };
     fetchConfig();
-  }, [props.doctors]);
+  }, [props.doctors, isSuperAdmin, tenantsLoaded, selectedTenantId, tenants.length]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -134,6 +179,7 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
       setFormErrors({});
 
       const updated = await updateWhatsAppConfig({
+        tenant_id: isSuperAdmin && selectedTenantId ? selectedTenantId : undefined,
         whatsapp_phone_number_id: phoneNumberId.trim(),
         whatsapp_business_account_id: businessAccountId.trim(),
         whatsapp_access_token: accessToken.trim(),
@@ -164,7 +210,11 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
     try {
       setTestingConnection(true);
       setTestResult(null);
-      const res = await testWhatsAppConnection(testNumber.trim(), useTemplate);
+      const res = await testWhatsAppConnection(
+        testNumber.trim(),
+        useTemplate,
+        isSuperAdmin && selectedTenantId ? selectedTenantId : undefined
+      );
       setTestResult(res);
       if (res.status === 'SUCCESS') {
         showToast(res.message || 'Test WhatsApp message dispatched successfully!');
@@ -218,7 +268,19 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {config && (
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shadow-sm ${
+                config.using_custom_credentials
+                  ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                  : 'bg-slate-50 text-slate-700 border-slate-200'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              <span>{config.using_custom_credentials ? 'Dedicated Clinic Number' : 'Not Configured Yet'}</span>
+            </span>
+          )}
           <span
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shadow-sm ${config?.is_live
                 ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
@@ -239,6 +301,35 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
           </span>
         </div>
       </div>
+
+      {/* Super Admin Clinic Selector */}
+      {isSuperAdmin && (
+        <div className="bg-white rounded-2xl border border-indigo-200 p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+              <Building2 className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs font-bold text-slate-900">Select Clinic to Configure</p>
+              <p className="text-[11px] text-slate-500">
+                Each clinic must have its own unique Meta WhatsApp Phone Number ID for isolated chat routing.
+              </p>
+            </div>
+          </div>
+          <select
+            value={selectedTenantId}
+            onChange={(e) => setSelectedTenantId(e.target.value)}
+            className="ui-input sm:w-72 font-semibold"
+          >
+            {tenants.length === 0 && <option value="">No clinics found</option>}
+            {tenants.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.clinic_name || t.name} ({t.schema_name})
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left 2 Cols: Configuration Form */}
@@ -436,7 +527,9 @@ export const WhatsAppConfigPage: React.FC<WhatsAppConfigProps> = (props) => {
                   onClick={async () => {
                     try {
                       setSubscribingWaba(true);
-                      const res = await subscribeWabaWebhook();
+                      const res = await subscribeWabaWebhook(
+                        isSuperAdmin && selectedTenantId ? selectedTenantId : undefined
+                      );
                       if (res.success) {
                         showToast('Successfully subscribed WhatsApp Business Account (WABA) to app webhooks!');
                       } else {

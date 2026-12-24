@@ -666,8 +666,10 @@ export const deleteSpecialization = async (id: string): Promise<void> => {
 // -----------------------------------------------------------------------------
 // WhatsApp API Configuration & Bot Settings
 // -----------------------------------------------------------------------------
-export const getWhatsAppConfig = async (): Promise<WhatsAppConfig> => {
-  const res = await api.get('/api/v1/admin/whatsapp/config');
+export const getWhatsAppConfig = async (tenantId?: string): Promise<WhatsAppConfig> => {
+  const res = await api.get('/api/v1/admin/whatsapp/config', {
+    params: tenantId ? { tenant_id: tenantId } : undefined,
+  });
   return res.data;
 };
 
@@ -678,17 +680,21 @@ export const updateWhatsAppConfig = async (data: Partial<WhatsAppConfig>): Promi
 
 export const testWhatsAppConnection = async (
   testMobileNumber: string,
-  useTemplate: boolean = false
+  useTemplate: boolean = false,
+  tenantId?: string
 ): Promise<{ status: string; message: string; is_live?: boolean }> => {
   const res = await api.post('/api/v1/admin/whatsapp/test', {
     test_mobile_number: testMobileNumber,
-    use_template: useTemplate
+    use_template: useTemplate,
+    tenant_id: tenantId || undefined,
   });
   return res.data;
 };
 
-export const subscribeWabaWebhook = async (): Promise<{ success: boolean; error?: string; data?: any }> => {
-  const res = await api.post('/api/v1/admin/whatsapp/subscribe-waba');
+export const subscribeWabaWebhook = async (tenantId?: string): Promise<{ success: boolean; error?: string; data?: any }> => {
+  const res = await api.post('/api/v1/admin/whatsapp/subscribe-waba', null, {
+    params: tenantId ? { tenant_id: tenantId } : undefined,
+  });
   return res.data;
 };
 

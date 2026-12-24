@@ -58,28 +58,31 @@ class OrchestrationPipeline:
             sch = updated_session.get("tenant_schema") or tenant_schema
             if sch:
                 try:
-                    from app.core.database import AsyncSessionLocal, is_postgres
+                    from app.core.database import open_session_for_schema
                     from app.models.domain import Clinic
-                    from sqlalchemy import select, text
-                    async with AsyncSessionLocal() as dbs:
-                        if is_postgres():
-                            await dbs.execute(text(f'SET search_path TO "{sch}", public;'))
+                    from sqlalchemy import select
+                    async with open_session_for_schema(sch) as dbs:
                         c_res = await dbs.execute(select(Clinic).limit(1))
                         c_obj = c_res.scalar_one_or_none()
                         if c_obj:
                             if not eff_phone_id and c_obj.whatsapp_phone_number_id:
-                                eff_phone_id = c_obj.whatsapp_phone_number_id
+                                eff_phone_id = c_obj.whatsapp_phone_number_id.strip()
                             if c_obj.whatsapp_access_token:
-                                eff_token = c_obj.whatsapp_access_token
+                                eff_token = c_obj.whatsapp_access_token.strip()
                 except Exception as ex:
                     logger.warning(f"Could not load custom credentials for schema {sch}: {ex}")
 
-            await whatsapp_service.send_text_message(
-                recipient_phone=phone_number,
-                text=reply_text,
-                custom_phone_number_id=eff_phone_id or None,
-                custom_access_token=eff_token or None
-            )
+            if eff_phone_id and eff_token:
+                from app.services.whatsapp_service import WhatsAppService
+                tenant_wa = WhatsAppService(phone_number_id=eff_phone_id, access_token=eff_token)
+                await tenant_wa.send_text_message(
+                    recipient_phone=phone_number,
+                    text=reply_text,
+                )
+            else:
+                logger.warning(
+                    f"Skipping outbound WhatsApp reply for schema '{sch}': missing tenant whatsapp_phone_number_id or whatsapp_access_token."
+                )
 
         return reply_text, updated_session, executed_tools
 

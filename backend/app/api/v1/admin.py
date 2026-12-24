@@ -2490,12 +2490,34 @@ async def delete_patient(
 # -----------------------------------------------------------------------------
 # WhatsApp API Configuration Endpoints
 # -----------------------------------------------------------------------------
+async def _resolve_wa_target_tenant(
+    current_user: AdminUser,
+    db_session: AsyncSession,
+    tenant_id: Optional[str] = None,
+) -> tuple[str, Optional[Tenant]]:
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    if current_user.role == "SUPER_ADMIN" and tenant_id:
+        tenant = (await db_session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+        if not tenant:
+            raise HTTPException(status_code=404, detail="Selected clinic tenant not found")
+        return sanitize_schema_name(tenant.schema_name or "clinic_default"), tenant
+
+    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    safe_schema = sanitize_schema_name(tenant_schema or "clinic_default")
+    tenant = (
+        await db_session.execute(select(Tenant).where(Tenant.schema_name == safe_schema))
+    ).scalar_one_or_none()
+    return safe_schema, tenant
+
+
 @router.get("/whatsapp/config", response_model=WhatsAppConfigOut)
 async def get_whatsapp_config(
+    tenant_id: Optional[str] = Query(None, description="Target tenant ID (SUPER_ADMIN only)"),
     current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"])),
     db_session: AsyncSession = Depends(get_db)
 ):
-    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    tenant_schema, target_tenant = await _resolve_wa_target_tenant(current_user, db_session, tenant_id)
     async with open_session_for_schema(tenant_schema) as t_sess:
         clinic = (await t_sess.execute(select(Clinic).limit(1))).scalar_one_or_none()
         if not clinic:
@@ -2509,22 +2531,32 @@ async def get_whatsapp_config(
             "enable_ai_bot": True
         }
 
-        eff_phone_id = (clinic.whatsapp_phone_number_id or "").strip() or (settings.WHATSAPP_PHONE_NUMBER_ID or "").strip()
-        eff_waba_id = (clinic.whatsapp_business_account_id or "").strip() or (settings.WHATSAPP_BUSINESS_ACCOUNT_ID or "").strip()
-        eff_token = (clinic.whatsapp_access_token or "").strip() or (settings.WHATSAPP_ACCESS_TOKEN or "").strip()
-        eff_verify_token = (clinic.whatsapp_verify_token or "").strip() or (settings.WHATSAPP_VERIFY_TOKEN or "siddhi_patient_assistant_verify_token_secure_2026").strip()
+        own_phone_id = (clinic.whatsapp_phone_number_id or "").strip()
+        own_waba_id = (clinic.whatsapp_business_account_id or "").strip()
+        own_token = (clinic.whatsapp_access_token or "").strip()
+        own_verify = (clinic.whatsapp_verify_token or "").strip()
+        using_custom = bool(own_phone_id and own_token)
 
-        is_live = bool(eff_phone_id and eff_token and not eff_phone_id.startswith("12345"))
+        # Strictly isolated per-tenant storage: only return credentials saved inside this tenant's clinics table.
+        out_phone_id = own_phone_id
+        out_waba_id = own_waba_id
+        out_token = own_token
+        out_verify = own_verify or (settings.WHATSAPP_VERIFY_TOKEN or "siddhi_patient_assistant_verify_token_secure_2026").strip()
+
+        is_live = bool(out_phone_id and out_token and not out_phone_id.startswith("12345"))
 
         return WhatsAppConfigOut(
+            tenant_id=target_tenant.id if target_tenant else clinic.tenant_id,
+            schema_name=tenant_schema,
             clinic_id=clinic.id,
             clinic_name=clinic.name,
-            whatsapp_phone_number_id=eff_phone_id or None,
-            whatsapp_business_account_id=eff_waba_id or None,
-            whatsapp_access_token=eff_token or None,
-            whatsapp_verify_token=eff_verify_token or None,
+            whatsapp_phone_number_id=out_phone_id or None,
+            whatsapp_business_account_id=out_waba_id or None,
+            whatsapp_access_token=out_token or None,
+            whatsapp_verify_token=out_verify or None,
             bot_config=clinic.bot_config or default_bot_config,
-            is_live=is_live
+            is_live=is_live,
+            using_custom_credentials=using_custom,
         )
 
 
@@ -2534,46 +2566,90 @@ async def update_whatsapp_config(
     current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
     db_session: AsyncSession = Depends(get_db)
 ):
-    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    tenant_schema, target_tenant = await _resolve_wa_target_tenant(current_user, db_session, payload.tenant_id)
+
+    # Prevent duplicate whatsapp_phone_number_id across clinics (webhook routing collision)
+    clean_phone_id = payload.whatsapp_phone_number_id.strip() if payload.whatsapp_phone_number_id is not None else None
+    if clean_phone_id:
+        if is_postgres():
+            await db_session.execute(text("SET search_path TO public;"))
+        other_tenants = (
+            await db_session.execute(select(Tenant).where(Tenant.status == "ACTIVE"))
+        ).scalars().all()
+        for ot in other_tenants:
+            ot_schema = sanitize_schema_name(ot.schema_name or "clinic_default")
+            if ot_schema == tenant_schema:
+                continue
+            try:
+                async with open_session_for_schema(ot_schema) as ot_sess:
+                    dup = (
+                        await ot_sess.execute(
+                            select(Clinic.name).where(Clinic.whatsapp_phone_number_id == clean_phone_id).limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if dup:
+                        raise HTTPException(
+                            status_code=409,
+                            detail=f"Phone Number ID '{clean_phone_id}' is already assigned to clinic '{dup}'. Each clinic must use its own unique WhatsApp Phone Number ID.",
+                        )
+            except HTTPException:
+                raise
+            except Exception:
+                continue
+
     async with open_session_for_schema(tenant_schema) as t_sess:
         clinic = (await t_sess.execute(select(Clinic).limit(1))).scalar_one_or_none()
         if not clinic:
             raise HTTPException(status_code=404, detail="Clinic profile not found")
 
         if payload.whatsapp_phone_number_id is not None:
-            clinic.whatsapp_phone_number_id = payload.whatsapp_phone_number_id
+            clinic.whatsapp_phone_number_id = clean_phone_id or None
+        if payload.whatsapp_business_account_id is not None:
+            clinic.whatsapp_business_account_id = payload.whatsapp_business_account_id.strip() or None
+        if payload.whatsapp_access_token is not None:
+            clinic.whatsapp_access_token = payload.whatsapp_access_token.strip() or None
+        if payload.whatsapp_verify_token is not None:
+            clinic.whatsapp_verify_token = payload.whatsapp_verify_token.strip() or None
         if payload.bot_config is not None:
             merged_cfg = dict(clinic.bot_config or {})
             merged_cfg.update(payload.bot_config)
-            clinic.bot_config = merged_cfg.strip()
-        if payload.whatsapp_business_account_id is not None:
-            clinic.whatsapp_business_account_id = payload.whatsapp_business_account_id.strip()
-        if payload.whatsapp_access_token is not None:
-            clinic.whatsapp_access_token = payload.whatsapp_access_token.strip()
-        if payload.whatsapp_verify_token is not None:
-            clinic.whatsapp_verify_token = payload.whatsapp_verify_token.strip()
-        if payload.bot_config is not None:
-            clinic.bot_config = payload.bot_config
+            clinic.bot_config = merged_cfg
 
         await t_sess.flush()
         await t_sess.refresh(clinic)
         await t_sess.commit()
 
-        eff_phone_id = (clinic.whatsapp_phone_number_id or "").strip() or (settings.WHATSAPP_PHONE_NUMBER_ID or "").strip()
-        eff_waba_id = (clinic.whatsapp_business_account_id or "").strip() or (settings.WHATSAPP_BUSINESS_ACCOUNT_ID or "").strip()
-        eff_token = (clinic.whatsapp_access_token or "").strip() or (settings.WHATSAPP_ACCESS_TOKEN or "").strip()
-        eff_verify_token = (clinic.whatsapp_verify_token or "").strip() or (settings.WHATSAPP_VERIFY_TOKEN or "siddhi_patient_assistant_verify_token_secure_2026").strip()
-        is_live = bool(eff_phone_id and eff_token and not eff_phone_id.startswith("12345"))
+        own_phone_id = (clinic.whatsapp_phone_number_id or "").strip()
+        own_waba_id = (clinic.whatsapp_business_account_id or "").strip()
+        own_token = (clinic.whatsapp_access_token or "").strip()
+        own_verify = (clinic.whatsapp_verify_token or "").strip()
+        using_custom = bool(own_phone_id and own_token)
+        is_live = bool(own_phone_id and own_token and not own_phone_id.startswith("12345"))
+
+        try:
+            await _record_audit_log(
+                current_user,
+                "WHATSAPP_CONFIG_UPDATED",
+                "clinic",
+                clinic.id,
+                f"Updated WhatsApp settings for clinic '{clinic.name}' (phone_id={own_phone_id or 'cleared'})",
+                tenant_id=target_tenant.id if target_tenant else clinic.tenant_id,
+            )
+        except Exception:
+            pass
 
         return WhatsAppConfigOut(
+            tenant_id=target_tenant.id if target_tenant else clinic.tenant_id,
+            schema_name=tenant_schema,
             clinic_id=clinic.id,
             clinic_name=clinic.name,
-            whatsapp_phone_number_id=eff_phone_id or None,
-            whatsapp_business_account_id=eff_waba_id or None,
-            whatsapp_access_token=eff_token or None,
-            whatsapp_verify_token=eff_verify_token or None,
+            whatsapp_phone_number_id=own_phone_id or None,
+            whatsapp_business_account_id=own_waba_id or None,
+            whatsapp_access_token=own_token or None,
+            whatsapp_verify_token=own_verify or (settings.WHATSAPP_VERIFY_TOKEN or "siddhi_patient_assistant_verify_token_secure_2026").strip(),
             bot_config=clinic.bot_config,
-            is_live=is_live
+            is_live=is_live,
+            using_custom_credentials=using_custom,
         )
 
 
@@ -2583,15 +2659,22 @@ async def test_whatsapp_connection(
     current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
     db_session: AsyncSession = Depends(get_db)
 ):
-    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
+    tenant_schema, _ = await _resolve_wa_target_tenant(current_user, db_session, payload.tenant_id)
     async with open_session_for_schema(tenant_schema) as t_sess:
         clinic = (await t_sess.execute(select(Clinic).limit(1))).scalar_one_or_none()
 
-    eff_phone_id = (clinic.whatsapp_phone_number_id if clinic and clinic.whatsapp_phone_number_id else None) or settings.WHATSAPP_PHONE_NUMBER_ID
-    eff_token = (clinic.whatsapp_access_token if clinic and clinic.whatsapp_access_token else None) or settings.WHATSAPP_ACCESS_TOKEN
+    own_phone_id = (clinic.whatsapp_phone_number_id or "").strip() if clinic else ""
+    own_token = (clinic.whatsapp_access_token or "").strip() if clinic else ""
+    if not own_phone_id or not own_token:
+        return {
+            "status": "FAILED",
+            "mobile_number": payload.test_mobile_number,
+            "is_live": False,
+            "message": "This clinic does not have its own WhatsApp Phone Number ID and Access Token configured yet. Save the clinic's credentials first.",
+        }
 
     from app.services.whatsapp_service import WhatsAppService
-    wa_svc = WhatsAppService(phone_number_id=eff_phone_id, access_token=eff_token)
+    wa_svc = WhatsAppService(phone_number_id=own_phone_id, access_token=own_token)
 
     now_str = datetime.now().strftime("%Y-%m-%d %I:%M %p")
     clinic_name = clinic.name if clinic else "Clinic"
@@ -2645,6 +2728,7 @@ async def test_whatsapp_connection(
 
 @router.post("/whatsapp/subscribe-waba")
 async def subscribe_waba_endpoint(
+    tenant_id: Optional[str] = Query(None, description="Target tenant ID (SUPER_ADMIN only)"),
     current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"])),
     db_session: AsyncSession = Depends(get_db)
 ):
@@ -2652,19 +2736,21 @@ async def subscribe_waba_endpoint(
     Subscribes the WhatsApp Business Account (WABA) to the app's webhooks.
     Required by Meta to receive live inbound messages from patients and delivery status updates.
     """
-    tenant_schema = await resolve_user_tenant_schema(current_user, db_session)
-    if is_postgres():
-        await db_session.execute(text(f'SET search_path TO "{tenant_schema}", public;'))
+    tenant_schema, _ = await _resolve_wa_target_tenant(current_user, db_session, tenant_id)
+    async with open_session_for_schema(tenant_schema) as t_sess:
+        clinic = (await t_sess.execute(select(Clinic).limit(1))).scalar_one_or_none()
 
-    stmt = select(Clinic).limit(1)
-    clinic = (await db_session.execute(stmt)).scalar_one_or_none()
-
-    eff_waba_id = (clinic.whatsapp_business_account_id if clinic and clinic.whatsapp_business_account_id else None) or settings.WHATSAPP_BUSINESS_ACCOUNT_ID
-    eff_token = (clinic.whatsapp_access_token if clinic and clinic.whatsapp_access_token else None) or settings.WHATSAPP_ACCESS_TOKEN
+    own_waba_id = (clinic.whatsapp_business_account_id or "").strip() if clinic else ""
+    own_token = (clinic.whatsapp_access_token or "").strip() if clinic else ""
+    if not own_waba_id or not own_token:
+        return {
+            "success": False,
+            "error": "This clinic does not have its own WhatsApp Business Account ID (WABA) and Access Token configured yet.",
+        }
 
     from app.services.whatsapp_service import WhatsAppService
-    wa_svc = WhatsAppService(access_token=eff_token)
-    res = await wa_svc.subscribe_waba(waba_id=eff_waba_id, access_token=eff_token)
+    wa_svc = WhatsAppService(access_token=own_token)
+    res = await wa_svc.subscribe_waba(waba_id=own_waba_id, access_token=own_token)
     return res
 
 

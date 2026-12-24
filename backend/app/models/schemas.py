@@ -607,6 +607,7 @@ class PatientVisitOut(BaseModel):
 # WhatsApp API Configuration Schemas
 # -----------------------------------------------------------------------------
 class WhatsAppConfigUpdate(BaseModel):
+    tenant_id: Optional[str] = None
     whatsapp_phone_number_id: Optional[str] = None
     whatsapp_business_account_id: Optional[str] = None
     whatsapp_access_token: Optional[str] = None
@@ -615,6 +616,8 @@ class WhatsAppConfigUpdate(BaseModel):
 
 
 class WhatsAppConfigOut(BaseModel):
+    tenant_id: Optional[str] = None
+    schema_name: Optional[str] = None
     clinic_id: str
     clinic_name: str
     whatsapp_phone_number_id: Optional[str] = None
@@ -623,9 +626,11 @@ class WhatsAppConfigOut(BaseModel):
     whatsapp_verify_token: Optional[str] = None
     bot_config: Optional[Dict[str, Any]] = None
     is_live: bool = False
+    using_custom_credentials: bool = False
 
 
 class WhatsAppTestRequest(BaseModel):
+    tenant_id: Optional[str] = None
     test_mobile_number: str
     message: Optional[str] = "Hello from Siddhi Appointment Assistant! This is a test message to confirm your WhatsApp Business API configuration."
     use_template: bool = Field(False, description="Whether to dispatch pre-approved hello_world template to bypass 24h window")
