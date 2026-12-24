@@ -225,6 +225,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               isVisible: true,
             },
             {
+              id: 'webhook-events',
+              path: '/webhook-events',
+              label: 'Failed Reminders',
+              icon: Radio,
+              isVisible: true,
+            },
+            {
               id: 'doctors',
               path: '/doctors',
               label: 'Doctors',

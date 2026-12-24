@@ -325,7 +325,7 @@ export const App: React.FC = () => {
             <Route
               path="webhook-events"
               element={
-                <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
+                <ProtectedRoute allowedRoles={['SUPER_ADMIN', 'CLINIC_ADMIN']}>
                   <WebhookEvents />
                 </ProtectedRoute>
               }

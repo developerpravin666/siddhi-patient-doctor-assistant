@@ -25,6 +25,7 @@ import {
   purgeWebhookEvents,
   retryWebhookEvent,
   retryAllFailedWebhookEvents,
+  getStoredUser,
 } from '../api/client';
 import { DataTable, ColumnDef } from '../components/DataTable';
 import { SearchableSelect } from '../components/SearchableSelect';
@@ -53,6 +54,7 @@ const EVENT_TYPE_OPTIONS = [
 
 export const WebhookEvents: React.FC = () => {
   const confirm = useConfirm();
+  const isSuperAdmin = getStoredUser()?.role === 'SUPER_ADMIN';
 
   // Server-side State
   const [events, setEvents] = useState<WebhookEvent[]>([]);
@@ -67,8 +69,8 @@ export const WebhookEvents: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState<string>('');
 
   // Dropdown Filter States
-  const [statusFilter, setStatusFilter] = useState<string>('');
-  const [eventTypeFilter, setEventTypeFilter] = useState<string>('');
+  const [statusFilter, setStatusFilter] = useState<string>(isSuperAdmin ? '' : 'FAILED');
+  const [eventTypeFilter, setEventTypeFilter] = useState<string>(isSuperAdmin ? '' : 'reminder_1hr');
 
   // Payload Modal State
   const [selectedEvent, setSelectedEvent] = useState<WebhookEvent | null>(null);
@@ -418,18 +420,20 @@ export const WebhookEvents: React.FC = () => {
           >
             <Eye className="w-4 h-4" />
           </button>
-          <button
-            type="button"
-            onClick={() => handleDelete(e)}
-            className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition"
-            title="Delete Event"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => handleDelete(e)}
+              className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition"
+              title="Delete Event"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
         </div>
       )
     }
-  ], [retryingId, retryingAll]);
+  ], [retryingId, retryingAll, isSuperAdmin]);
 
   return (
     <div className="space-y-6">
@@ -459,30 +463,40 @@ export const WebhookEvents: React.FC = () => {
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-lg font-bold text-slate-900">Meta WhatsApp Webhook Stream</h1>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
-                Super Admin Only
+              <h1 className="text-lg font-bold text-slate-900">
+                {isSuperAdmin ? 'Meta WhatsApp Webhook Stream' : 'Failed Reminder Messages'}
+              </h1>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                isSuperAdmin
+                  ? 'bg-purple-50 text-purple-700 border-purple-200'
+                  : 'bg-rose-50 text-rose-700 border-rose-200'
+              }`}>
+                {isSuperAdmin ? 'Super Admin Only' : 'Clinic Failed Reminders'}
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Live database stream of every incoming Meta Cloud API webhook event, delivery receipt, and diagnostic payload.
+              {isSuperAdmin
+                ? 'Live database stream of every incoming Meta Cloud API webhook event, delivery receipt, and diagnostic payload.'
+                : 'View and resend failed 1-hour WhatsApp appointment reminder messages for your clinic.'}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => handleStatusFilterChange(statusFilter === 'FAILED' ? '' : 'FAILED')}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
-              statusFilter === 'FAILED'
-                ? 'bg-rose-600 text-white border-rose-600'
-                : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
-            }`}
-          >
-            <AlertCircle className="w-3.5 h-3.5" />
-            {statusFilter === 'FAILED' ? 'Showing Failed' : 'Failed Only'}
-          </button>
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => handleStatusFilterChange(statusFilter === 'FAILED' ? '' : 'FAILED')}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+                statusFilter === 'FAILED'
+                  ? 'bg-rose-600 text-white border-rose-600'
+                  : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+              }`}
+            >
+              <AlertCircle className="w-3.5 h-3.5" />
+              {statusFilter === 'FAILED' ? 'Showing Failed' : 'Failed Only'}
+            </button>
+          )}
 
           <button
             type="button"
@@ -504,15 +518,17 @@ export const WebhookEvents: React.FC = () => {
             Refresh
           </button>
 
-          <button
-            type="button"
-            onClick={handlePurgeAll}
-            disabled={loading || totalCount === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl text-xs font-bold border border-rose-200 transition disabled:opacity-40"
-          >
-            <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-            Purge Stream
-          </button>
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={handlePurgeAll}
+              disabled={loading || totalCount === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl text-xs font-bold border border-rose-200 transition disabled:opacity-40"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+              Purge Stream
+            </button>
+          )}
         </div>
       </div>
 
@@ -541,7 +557,8 @@ export const WebhookEvents: React.FC = () => {
         onSearchChange={handleSearchChange}
         searchPlaceholder="Search phone, message, event ID, wamid..."
         extraFilters={
-          <div className="flex flex-wrap items-center gap-2.5">
+          isSuperAdmin ? (
+            <div className="flex flex-wrap items-center gap-2.5">
             {/* Status Dropdown Filter */}
             <div className="w-48">
               <SearchableSelect
@@ -582,6 +599,7 @@ export const WebhookEvents: React.FC = () => {
               </button>
             )}
           </div>
+          ) : undefined
         }
       />
 

@@ -2961,16 +2961,48 @@ async def list_webhook_events(
     page: Optional[int] = Query(1, ge=1),
     page_size: Optional[int] = Query(10, ge=1, le=100),
     db_session: AsyncSession = Depends(get_db),
-    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"]))
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"]))
 ):
     """
-    Returns server-side paginated, sorted, and filtered incoming webhook events.
-    Restricted strictly to SUPER_ADMIN role.
+    Returns server-side paginated, sorted, and filtered webhook events.
+    SUPER_ADMIN sees all events; CLINIC_ADMIN strictly sees only their own clinic's FAILED reminder_1hr events.
     """
     if is_postgres():
         await db_session.execute(text('SET search_path TO public;'))
 
     stmt = select(WebhookEvent)
+
+    if current_user.role == "CLINIC_ADMIN":
+        my_schema = sanitize_schema_name(await resolve_user_tenant_schema(current_user, db_session))
+        stmt = stmt.where(
+            and_(
+                WebhookEvent.status == "FAILED",
+                WebhookEvent.event_type == "reminder_1hr",
+            )
+        )
+        if search and search.strip():
+            term = f"%{search.strip()}%"
+            stmt = stmt.where(
+                or_(
+                    WebhookEvent.sender_phone.ilike(term),
+                    WebhookEvent.message_body.ilike(term),
+                    WebhookEvent.message_id.ilike(term),
+                    WebhookEvent.error_message.ilike(term),
+                )
+            )
+        sort_column = getattr(WebhookEvent, sort_by, WebhookEvent.created_at)
+        stmt = stmt.order_by(asc(sort_column) if (sort_dir and sort_dir.lower() == "asc") else desc(sort_column))
+        all_rows = (await db_session.execute(stmt)).scalars().all()
+        scoped = [
+            ev for ev in all_rows
+            if sanitize_schema_name((ev.raw_payload or {}).get("tenant_schema") or "") == my_schema
+        ]
+        response.headers["X-Total-Count"] = str(len(scoped))
+        response.headers["Access-Control-Expose-Headers"] = "X-Total-Count, x-total-count"
+        eff_page = page or 1
+        eff_size = page_size or 10
+        offset = (eff_page - 1) * eff_size
+        return scoped[offset : offset + eff_size]
 
     # 1. Search filter
     if search and search.strip():
@@ -3154,15 +3186,20 @@ async def _retry_single_webhook_event(event: WebhookEvent, db_session: AsyncSess
 @router.post("/webhook-events/retry-failed")
 async def retry_all_failed_webhook_events(
     db_session: AsyncSession = Depends(get_db),
-    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"])),
 ):
     if is_postgres():
         await db_session.execute(text("SET search_path TO public;"))
-    events = (
-        await db_session.execute(
-            select(WebhookEvent).where(WebhookEvent.status == "FAILED").order_by(WebhookEvent.created_at.asc())
-        )
-    ).scalars().all()
+    stmt = select(WebhookEvent).where(WebhookEvent.status == "FAILED").order_by(WebhookEvent.created_at.asc())
+    if current_user.role == "CLINIC_ADMIN":
+        my_schema = sanitize_schema_name(await resolve_user_tenant_schema(current_user, db_session))
+        stmt = stmt.where(WebhookEvent.event_type == "reminder_1hr")
+        events = [
+            ev for ev in (await db_session.execute(stmt)).scalars().all()
+            if sanitize_schema_name((ev.raw_payload or {}).get("tenant_schema") or "") == my_schema
+        ]
+    else:
+        events = (await db_session.execute(stmt)).scalars().all()
     results = []
     succeeded = 0
     failed = 0
@@ -3180,13 +3217,18 @@ async def retry_all_failed_webhook_events(
 async def retry_webhook_event(
     event_id: str,
     db_session: AsyncSession = Depends(get_db),
-    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN", "CLINIC_ADMIN"])),
 ):
     if is_postgres():
         await db_session.execute(text("SET search_path TO public;"))
     event = (await db_session.execute(select(WebhookEvent).where(WebhookEvent.id == event_id))).scalar_one_or_none()
     if not event:
         raise HTTPException(status_code=404, detail="Webhook event not found")
+    if current_user.role == "CLINIC_ADMIN":
+        my_schema = sanitize_schema_name(await resolve_user_tenant_schema(current_user, db_session))
+        ev_schema = sanitize_schema_name((event.raw_payload or {}).get("tenant_schema") or "")
+        if event.status != "FAILED" or event.event_type != "reminder_1hr" or ev_schema != my_schema:
+            raise HTTPException(status_code=403, detail="You can only retry your own clinic's failed reminder messages.")
     return await _retry_single_webhook_event(event, db_session)
 
 
