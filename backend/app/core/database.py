@@ -650,6 +650,20 @@ async def init_db():
                         status VARCHAR(20) DEFAULT 'NEW',
                         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                     );
+
+                    CREATE TABLE IF NOT EXISTS public.email_settings (
+                        id VARCHAR(36) PRIMARY KEY,
+                        provider VARCHAR(20) DEFAULT 'NONE',
+                        smtp_host VARCHAR(255),
+                        smtp_port INTEGER DEFAULT 587,
+                        smtp_user VARCHAR(255),
+                        smtp_password TEXT,
+                        smtp_from_email VARCHAR(255),
+                        smtp_use_tls BOOLEAN DEFAULT TRUE,
+                        frontend_base_url VARCHAR(255),
+                        is_active BOOLEAN DEFAULT TRUE,
+                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    );
                     CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON public.enquiries (created_at DESC);
                 """
                 for p_stmt in public_ddl.split(";"):
@@ -764,7 +778,7 @@ async def init_db():
                         await conn.execute(text('SET search_path TO public;'))
                         public_tables = [
                             Base.metadata.tables[t]
-                            for t in ["tenants", "admin_users", "specializations", "webhook_events", "subscription_invoices", "audit_logs", "subscription_plans", "enquiries"]
+                            for t in ["tenants", "admin_users", "specializations", "webhook_events", "subscription_invoices", "audit_logs", "subscription_plans", "enquiries", "email_settings"]
                             if t in Base.metadata.tables
                         ]
                         if public_tables:

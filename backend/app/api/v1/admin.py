@@ -523,6 +523,20 @@ async def create_tenant(
         await db_session.commit()
 
     logger.info(f"Clinic Tenant '{tenant.name}' provisioned with schema '{schema_name}' and Clinic Admin '{raw_username}' by '{current_user.username}'")
+    if payload.owner_email:
+        try:
+            from app.services.email_service import email_service
+            await email_service.send_clinic_onboarding_email(
+                to_email=payload.owner_email.strip().lower(),
+                clinic_name=tenant.name,
+                owner_name=admin_fullname,
+                username=raw_username,
+                temp_password=raw_password,
+                plan_name=plan_key,
+                trial_days=sub_days,
+            )
+        except Exception as mail_err:
+            logger.warning(f"Onboarding email skipped for tenant '{tenant.name}': {mail_err}")
     return _safe_tenant_out(tenant)
 
 
@@ -906,6 +920,19 @@ async def update_subscription(
 
     await db_session.commit()
     await db_session.refresh(tenant)
+    if tenant.owner_email:
+        try:
+            from app.services.email_service import email_service
+            await email_service.send_subscription_updated_email(
+                to_email=tenant.owner_email,
+                clinic_name=tenant.name,
+                plan=tenant.subscription_plan,
+                status=tenant.subscription_status,
+                end_date=tenant.subscription_end_date.strftime("%Y-%m-%d") if tenant.subscription_end_date else None,
+                amount=tenant.monthly_price,
+            )
+        except Exception as mail_err:
+            logger.warning(f"Subscription update email skipped: {mail_err}")
     logger.info(f"Subscription updated for clinic '{tenant.name}' ({tenant.subscription_plan}/{tenant.subscription_status}) by '{current_user.username}'")
     return tenant
 
@@ -963,6 +990,19 @@ async def renew_subscription(
         tenant_id=tenant.id,
     )
     logger.info(f"Subscription renewed +{payload.days}d for clinic '{tenant.name}' until {tenant.subscription_end_date.date()} by '{current_user.username}'")
+    if tenant.owner_email:
+        try:
+            from app.services.email_service import email_service
+            await email_service.send_subscription_updated_email(
+                to_email=tenant.owner_email,
+                clinic_name=tenant.name,
+                plan=tenant.subscription_plan,
+                status=tenant.subscription_status,
+                end_date=tenant.subscription_end_date.strftime("%Y-%m-%d") if tenant.subscription_end_date else None,
+                amount=tenant.monthly_price,
+            )
+        except Exception as mail_err:
+            logger.warning(f"Subscription renewal email skipped: {mail_err}")
     return tenant
 
 
@@ -3230,6 +3270,161 @@ async def retry_webhook_event(
         if event.status != "FAILED" or event.event_type != "reminder_1hr" or ev_schema != my_schema:
             raise HTTPException(status_code=403, detail="You can only retry your own clinic's failed reminder messages.")
     return await _retry_single_webhook_event(event, db_session)
+
+
+# -----------------------------------------------------------------------------
+# Email / SMTP Configuration Status & Test Endpoints (SUPER_ADMIN Only)
+# -----------------------------------------------------------------------------
+def _mask_email_settings_out(row) -> Dict[str, Any]:
+    provider = (row.provider or "NONE").strip().upper()
+    has_pwd = bool((row.smtp_password or "").strip())
+    configured = (provider == "ETHEREAL") or (provider == "SMTP" and bool((row.smtp_host or "").strip()))
+    return {
+        "id": row.id,
+        "provider": provider,
+        "smtp_host": row.smtp_host,
+        "smtp_port": int(row.smtp_port or 587),
+        "smtp_user": row.smtp_user,
+        "smtp_password": "******" if has_pwd else "",
+        "has_password": has_pwd,
+        "smtp_from_email": row.smtp_from_email,
+        "smtp_use_tls": bool(row.smtp_use_tls),
+        "frontend_base_url": row.frontend_base_url,
+        "is_active": bool(row.is_active),
+        "configured": configured,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+@router.get("/email/settings")
+async def get_email_settings(
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
+):
+    from app.models.domain import EmailSettings
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    row = (await db_session.execute(select(EmailSettings).where(EmailSettings.id == "default"))).scalar_one_or_none()
+    if not row:
+        default_provider = "SMTP" if (settings.SMTP_HOST or "").strip() else ("ETHEREAL" if settings.SMTP_USE_ETHEREAL else "NONE")
+        return {
+            "id": "default",
+            "provider": default_provider,
+            "smtp_host": (settings.SMTP_HOST or "").strip() or None,
+            "smtp_port": int(settings.SMTP_PORT or 587),
+            "smtp_user": (settings.SMTP_USER or "").strip() or None,
+            "smtp_password": "******" if (settings.SMTP_PASSWORD or "").strip() else "",
+            "has_password": bool((settings.SMTP_PASSWORD or "").strip()),
+            "smtp_from_email": (settings.SMTP_FROM_EMAIL or "").strip() or None,
+            "smtp_use_tls": bool(settings.SMTP_USE_TLS),
+            "frontend_base_url": settings.FRONTEND_BASE_URL,
+            "is_active": True,
+            "configured": default_provider in ("SMTP", "ETHEREAL"),
+            "updated_at": None,
+        }
+    return _mask_email_settings_out(row)
+
+
+@router.put("/email/settings")
+async def update_email_settings(
+    payload: Dict[str, Any],
+    db_session: AsyncSession = Depends(get_db),
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
+):
+    from app.models.domain import EmailSettings
+    provider = (payload.get("provider") or "NONE").strip().upper()
+    if provider not in ("NONE", "SMTP", "ETHEREAL"):
+        raise HTTPException(status_code=400, detail="provider must be NONE, SMTP, or ETHEREAL")
+
+    if is_postgres():
+        await db_session.execute(text("SET search_path TO public;"))
+    row = (await db_session.execute(select(EmailSettings).where(EmailSettings.id == "default"))).scalar_one_or_none()
+    if not row:
+        row = EmailSettings(id="default")
+        db_session.add(row)
+
+    row.provider = provider
+    if "smtp_host" in payload:
+        row.smtp_host = (payload.get("smtp_host") or "").strip() or None
+    if "smtp_port" in payload and payload.get("smtp_port") is not None:
+        row.smtp_port = int(payload["smtp_port"])
+    if "smtp_user" in payload:
+        row.smtp_user = (payload.get("smtp_user") or "").strip() or None
+    if "smtp_password" in payload and payload.get("smtp_password") is not None:
+        raw_pwd = str(payload.get("smtp_password") or "").strip()
+        if raw_pwd and "******" not in raw_pwd:
+            row.smtp_password = raw_pwd
+        elif raw_pwd == "":
+            row.smtp_password = None
+    if "smtp_from_email" in payload:
+        row.smtp_from_email = (payload.get("smtp_from_email") or "").strip() or None
+    if "smtp_use_tls" in payload:
+        row.smtp_use_tls = bool(payload["smtp_use_tls"])
+    if "frontend_base_url" in payload:
+        row.frontend_base_url = (payload.get("frontend_base_url") or "").strip() or None
+    if "is_active" in payload:
+        row.is_active = bool(payload["is_active"])
+
+    await db_session.flush()
+    await db_session.commit()
+    await db_session.refresh(row)
+
+    try:
+        await _record_audit_log(
+            current_user,
+            "EMAIL_SETTINGS_UPDATED",
+            "email_settings",
+            "default",
+            f"Updated email provider settings (provider={row.provider}, host={row.smtp_host or '-'})",
+        )
+    except Exception:
+        pass
+    return _mask_email_settings_out(row)
+
+
+@router.get("/email/status")
+async def get_email_status(
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
+):
+    from app.services.email_service import email_service
+    cfg = await email_service._load_runtime_config()
+    return {
+        "configured": str(cfg.get("provider")) in ("SMTP", "ETHEREAL"),
+        "provider": cfg.get("provider"),
+        "source": cfg.get("source"),
+        "smtp_host": cfg.get("smtp_host") or None,
+        "smtp_port": cfg.get("smtp_port"),
+        "smtp_use_tls": cfg.get("smtp_use_tls"),
+        "from_email": cfg.get("smtp_from_email"),
+        "ethereal_user": email_service._ethereal_account.get("user") if email_service._ethereal_account else None,
+        "ethereal_web_url": "https://ethereal.email/messages" if (email_service._ethereal_account or cfg.get("provider") == "ETHEREAL") else None,
+    }
+
+
+@router.post("/email/test")
+async def send_test_email_endpoint(
+    payload: Dict[str, Any],
+    current_user: AdminUser = Depends(require_roles(["SUPER_ADMIN"])),
+):
+    to_email = (payload.get("to_email") or "").strip()
+    use_ethereal = bool(payload.get("use_ethereal", False))
+    if not to_email or "@" not in to_email:
+        raise HTTPException(status_code=400, detail="A valid recipient email address ('to_email') is required.")
+    from app.services.email_service import email_service
+    cfg = await email_service._load_runtime_config()
+    effective_ethereal = use_ethereal or str(cfg.get("provider")).upper() == "ETHEREAL"
+    ok, err = await email_service.send_test_email(to_email, use_ethereal=use_ethereal)
+    acct = email_service._ethereal_account if effective_ethereal else None
+    return {
+        "ok": ok,
+        "provider": "ethereal" if acct else str(cfg.get("provider")).lower(),
+        "configured": str(cfg.get("provider")) in ("SMTP", "ETHEREAL") or effective_ethereal,
+        "to_email": to_email,
+        "message": "Test email sent successfully!" if ok else (err or "Failed to send test email."),
+        "ethereal_inbox_url": acct.get("web") if acct else None,
+        "ethereal_user": acct.get("user") if acct else None,
+        "ethereal_password": acct.get("pass") if acct else None,
+    }
 
 
 # -----------------------------------------------------------------------------

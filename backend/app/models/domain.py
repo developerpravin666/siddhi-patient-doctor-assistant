@@ -330,3 +330,22 @@ class Enquiry(Base):
     message: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="NEW", index=True)  # NEW, CONTACTED, CLOSED
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+
+class EmailSettings(Base):
+    """
+    Platform-wide email provider settings configured by Super Admin in the public schema.
+    """
+    __tablename__ = "email_settings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default="default")
+    provider: Mapped[str] = mapped_column(String(20), default="NONE")  # NONE, SMTP, ETHEREAL
+    smtp_host: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    smtp_port: Mapped[int] = mapped_column(Integer, default=587)
+    smtp_user: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    smtp_password: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    smtp_from_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    smtp_use_tls: Mapped[bool] = mapped_column(Boolean, default=True)
+    frontend_base_url: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)

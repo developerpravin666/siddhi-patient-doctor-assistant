@@ -120,6 +120,7 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: Optional[str] = None
     SMTP_FROM_EMAIL: Optional[str] = None
     SMTP_USE_TLS: bool = True
+    SMTP_USE_ETHEREAL: bool = False  # Free disposable SMTP test inbox (https://ethereal.email)
 
     # Logging Configuration
     LOG_LEVEL: str = "INFO"

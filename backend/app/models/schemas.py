@@ -636,6 +636,34 @@ class WhatsAppTestRequest(BaseModel):
     use_template: bool = Field(False, description="Whether to dispatch pre-approved hello_world template to bypass 24h window")
 
 
+class EmailSettingsUpdate(BaseModel):
+    provider: str = Field("NONE", description="NONE, SMTP, or ETHEREAL")
+    smtp_host: Optional[str] = None
+    smtp_port: int = 587
+    smtp_user: Optional[str] = None
+    smtp_password: Optional[str] = None
+    smtp_from_email: Optional[str] = None
+    smtp_use_tls: bool = True
+    frontend_base_url: Optional[str] = None
+    is_active: bool = True
+
+
+class EmailSettingsOut(BaseModel):
+    id: str = "default"
+    provider: str = "NONE"
+    smtp_host: Optional[str] = None
+    smtp_port: int = 587
+    smtp_user: Optional[str] = None
+    smtp_password: Optional[str] = None
+    has_password: bool = False
+    smtp_from_email: Optional[str] = None
+    smtp_use_tls: bool = True
+    frontend_base_url: Optional[str] = None
+    is_active: bool = True
+    configured: bool = False
+    updated_at: Optional[datetime] = None
+
+
 # -----------------------------------------------------------------------------
 # WhatsApp Webhook & Simulator Schemas
 # -----------------------------------------------------------------------------

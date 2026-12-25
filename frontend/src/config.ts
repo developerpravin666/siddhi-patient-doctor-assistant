@@ -18,7 +18,7 @@
  * automatically read from here.
  */
 
-export const DEFAULT_API_URL = 'https://announce-leasing-colony-addition.trycloudflare.com'; // || 'http://localhost:8000';
+export const DEFAULT_API_URL = 'http://localhost:8000'; // || 'https://announce-leasing-colony-addition.trycloudflare.com';
 
 export function getApiBaseUrl(): string {
   // 1. Runtime override check (from browser localStorage or window global)

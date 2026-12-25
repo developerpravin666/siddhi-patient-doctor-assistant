@@ -416,28 +416,15 @@ async def _deliver_password_reset(user: AdminUser, reset_token: str, db_session:
         except Exception:
             pass
 
-    if settings.SMTP_HOST and recipient_email:
-        try:
-            import smtplib
-            from email.message import EmailMessage
-            msg = EmailMessage()
-            msg["Subject"] = "DPS Software Solutions - Password Reset Request"
-            msg["From"] = settings.SMTP_FROM_EMAIL or settings.SMTP_USER or "noreply@dpssoftware.local"
-            msg["To"] = recipient_email
-            msg.set_content(
-                f"Hello {user.full_name},\n\n"
-                f"Use the link below to reset your password (valid for 15 minutes):\n{reset_url}\n\n"
-                f"If you did not request this, you can safely ignore this message.\n"
-            )
-            with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as smtp:
-                if settings.SMTP_USE_TLS:
-                    smtp.starttls()
-                if settings.SMTP_USER and settings.SMTP_PASSWORD:
-                    smtp.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
-                smtp.send_message(msg)
+    if recipient_email:
+        from app.services.email_service import email_service
+        sent, _ = await email_service.send_password_reset_email(
+            to_email=recipient_email,
+            full_name=user.full_name,
+            reset_url=reset_url,
+        )
+        if sent:
             return "smtp"
-        except Exception as e:
-            logger.warning(f"SMTP password reset delivery failed: {e}")
 
     if recipient_phone and settings.WHATSAPP_PHONE_NUMBER_ID and settings.WHATSAPP_ACCESS_TOKEN:
         try:
@@ -550,6 +537,14 @@ async def reset_password(
     new_hash = get_password_hash(payload.new_password.strip())
     await _update_user_password_everywhere(user, new_hash, db_session)
     await db_session.commit()
+    if user.tenant_id:
+        try:
+            t_row = (await db_session.execute(select(Tenant).where(Tenant.id == user.tenant_id))).scalar_one_or_none()
+            if t_row and t_row.owner_email:
+                from app.services.email_service import email_service
+                await email_service.send_password_changed_email(t_row.owner_email, user.full_name)
+        except Exception as mail_err:
+            logger.warning(f"Password changed confirmation email skipped: {mail_err}")
     logger.info(f"Password successfully reset for user '{user.username}'")
     return {"status": "OK", "message": "Password has been reset successfully. You can now sign in."}
 
@@ -695,6 +690,21 @@ async def signup_clinic(
     await db_session.commit()
     logger.info(f"Self-serve trial clinic '{tenant.name}' registered (username={username}, schema={schema_name})")
 
+    try:
+        from app.services.email_service import email_service
+        if payload.owner_email:
+            await email_service.send_clinic_onboarding_email(
+                to_email=payload.owner_email.strip().lower(),
+                clinic_name=tenant.name,
+                owner_name=payload.owner_name.strip(),
+                username=username,
+                temp_password=None,
+                plan_name="TRIAL",
+                trial_days=14,
+            )
+    except Exception as mail_err:
+        logger.warning(f"Onboarding email skipped for trial signup '{tenant.name}': {mail_err}")
+
     access_token = create_access_token(data={
         "sub": username,
         "role": "CLINIC_ADMIN",
@@ -759,6 +769,26 @@ async def submit_public_enquiry(
     await db_session.commit()
     await db_session.refresh(enquiry)
     logger.info(f"New public enquiry submitted by '{enquiry.full_name}' ({enquiry.email})")
+
+    try:
+        from app.services.email_service import email_service
+        await email_service.send_enquiry_acknowledgement_email(
+            to_email=enquiry.email,
+            full_name=enquiry.full_name,
+            clinic_name=enquiry.clinic_name,
+        )
+        admin_alert_to = (settings.SMTP_FROM_EMAIL or settings.SMTP_USER or "").strip()
+        if admin_alert_to and "@" in admin_alert_to:
+            await email_service.send_enquiry_admin_alert_email(
+                admin_email=admin_alert_to,
+                full_name=enquiry.full_name,
+                clinic_name=enquiry.clinic_name,
+                email=enquiry.email,
+                phone=enquiry.phone,
+                message=enquiry.message,
+            )
+    except Exception as mail_err:
+        logger.warning(f"Enquiry notification email skipped: {mail_err}")
     return enquiry
 
 

@@ -143,6 +143,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               icon: Database,
               isVisible: true,
             },
+            {
+              id: 'email-settings',
+              path: '/email-settings',
+              label: 'Email Settings',
+              icon: Mail,
+              isVisible: true,
+            },
           ],
         },
         {

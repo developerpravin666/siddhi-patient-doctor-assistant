@@ -1098,4 +1098,54 @@ export const executeDbSync = async (data: {
   return res.data;
 };
 
+// -----------------------------------------------------------------------------
+// Email Provider Settings (SUPER_ADMIN only — served from DB)
+// -----------------------------------------------------------------------------
+export interface EmailSettingsData {
+  id: string;
+  provider: 'NONE' | 'SMTP' | 'ETHEREAL';
+  smtp_host?: string | null;
+  smtp_port: number;
+  smtp_user?: string | null;
+  smtp_password?: string | null;
+  has_password: boolean;
+  smtp_from_email?: string | null;
+  smtp_use_tls: boolean;
+  frontend_base_url?: string | null;
+  is_active: boolean;
+  configured: boolean;
+  updated_at?: string | null;
+}
+
+export interface EmailTestResponse {
+  ok: boolean;
+  provider: string;
+  configured: boolean;
+  to_email: string;
+  message: string;
+  ethereal_inbox_url?: string | null;
+  ethereal_user?: string | null;
+  ethereal_password?: string | null;
+}
+
+export const getEmailSettings = async (): Promise<EmailSettingsData> => {
+  const res = await api.get('/api/v1/admin/email/settings');
+  return res.data;
+};
+
+export const updateEmailSettings = async (
+  data: Partial<EmailSettingsData>
+): Promise<EmailSettingsData> => {
+  const res = await api.put('/api/v1/admin/email/settings', data);
+  return res.data;
+};
+
+export const sendTestEmail = async (data: {
+  to_email: string;
+  use_ethereal?: boolean;
+}): Promise<EmailTestResponse> => {
+  const res = await api.post('/api/v1/admin/email/test', data);
+  return res.data;
+};
+
 export default api;
